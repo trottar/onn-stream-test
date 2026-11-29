@@ -35,6 +35,15 @@ if (os.environ.get("PRIVYHUB_IMPAIRMENT") or "").strip():
     _impairment_uplink = _impairment.uplink_gate_from_environ(os.environ)
 
 
+# B234: a press timed end to end (the stamp read, the frame tag sent), only with PRIVYHUB_PRESS_TIMING=1.
+# Absent = today: nothing imported, both hooks in the receive loop skipped.
+_press_timing = None
+if (os.environ.get("PRIVYHUB_PRESS_TIMING") or "").strip() == "1":
+    import press_timing as _press_timing_mod
+
+    _press_timing = _press_timing_mod.shared_from_environ(os.environ)
+
+
 class NativeSessionIOError(RuntimeError):
     pass
 
@@ -2815,6 +2824,10 @@ class NativeControllerBridge:
             )
             self._silence_reported = False
 
+            # B234: the client's stamp (flags / client time), only with PRIVYHUB_PRESS_TIMING=1
+            _pt_seq = (_press_timing.on_controller(_flags, _client_time_us, now_packet, sock, source)
+                       if _press_timing is not None else None)
+
             # B2: the first packet back releases an input hold
             if self._input_hold is not None:
                 self._input_hold.on_packet(now_packet)
@@ -2834,6 +2847,8 @@ class NativeControllerBridge:
                     lt=lt,
                     rt=rt,
                 )
+                if _pt_seq is not None:   # B234: the stamped sequence is in uinput now
+                    _press_timing.on_applied(_pt_seq, time.monotonic())
             except Exception:
                 self._bad_packets += 1
 

@@ -97,6 +97,10 @@ class RtpH264Receiver(
     // constructor safe to call positionally-short) source-compatible.
     private val onStreamDiscontinuity: (Long) -> Unit = {}
 ) {
+    // B234: press timing's view of each access unit (RTP timestamp, receive us); null = today
+    @Volatile
+    var onAccessUnitRtp: ((Long, Long) -> Unit)? = null
+
     companion object {
         private const val FEC_HEADER_SIZE =
             23
@@ -2388,10 +2392,13 @@ class RtpH264Receiver(
                         frame
                     )
 
+                    val accessUnitRxUs = System.nanoTime() / 1000L
                     onAccessUnit(
                         frame,
-                        System.nanoTime() / 1000L
+                        accessUnitRxUs
                     )
+                    // B234: the AU's RTP timestamp beside its receive time (null = today)
+                    onAccessUnitRtp?.invoke(currentTimestamp, accessUnitRxUs)
                 }
             } else {
                 droppedFrames.incrementAndGet()

@@ -180,9 +180,9 @@ class Catchup(Base):
         h.stream(DAY - 20000, 600, pads=1, presses=50)
         h.stream(DAY - 15000, 600, pads=0, presses=0)
         self.assertEqual(sr.catchup(h.paths, now=DAY, out=self.out), (1, 1))
-        self.assertEqual(self.lines[-1], "catchup: 1 added, 1 skipped as not play")
+        self.assertTrue(self.lines[-1].startswith("catchup: 1 added, 1 skipped as not play; raw: "))   # B232 added the raw tail
         self.assertEqual(sr.catchup(h.paths, now=DAY, out=self.out), (0, 0))
-        self.assertEqual(self.lines[-1], "catchup: 0 added, 0 skipped as not play")
+        self.assertTrue(self.lines[-1].startswith("catchup: 0 added, 0 skipped as not play; raw: "))
         self.assertEqual(len(Path(h.paths.reviews).read_text().splitlines()), 1)
 
     def test_missed_day_caught_by_next_run(self):

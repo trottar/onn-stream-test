@@ -67,6 +67,10 @@ class AvcLowLatencyDecoder(
     private val staleOutputMs: Long =
         DEFAULT_STALE_OUTPUT_MS
 ) {
+    // B234: press timing's render hook (the frame's pts, now us); null = today
+    @Volatile
+    var onRendered: ((Long, Long) -> Unit)? = null
+
     companion object {
         private const val INPUT_QUEUE_CAPACITY = 4
         private const val SLOW_EVENT_THRESHOLD_MS = 50L
@@ -890,6 +894,8 @@ class AvcLowLatencyDecoder(
                         outputIndex,
                         System.nanoTime()
                     )
+                    // B234: this frame went to the screen now (null = today)
+                    onRendered?.invoke(info.presentationTimeUs, System.nanoTime() / 1000L)
 
                     if (plausibleTimestamp) {
                         recordRxToOutput(latencyMs)

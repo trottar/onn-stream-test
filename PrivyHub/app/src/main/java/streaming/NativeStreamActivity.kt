@@ -795,6 +795,8 @@ open class NativeStreamActivity :
                 padSlots?.let { s -> it.padSlots = s; it.connectedPads = { connectedPadDevices() } }
                 // B41: the prompt over the slots (null = today)
                 playerPrompt?.let { p -> it.playerPrompt = p }
+                // B234: the press stamp (null = today)
+                pressTiming?.let { pt -> it.pressTiming = pt }
                 it.start()
             }
         // B7: the stall signal on the controller socket (null = today)
@@ -821,7 +823,10 @@ open class NativeStreamActivity :
                                     pps = pps,
                                     staleOutputMs =
                                         requestedStaleOutputMs()
-                                )
+                                ).also { d ->
+                                    // B234: the render hook (null = today)
+                                    pressTiming?.let { pt -> d.onRendered = { p, s -> pt.onRendered(p, s) } }
+                                }
 
                             runOnUiThread {
                                 streamState =
@@ -860,6 +865,8 @@ open class NativeStreamActivity :
                     )
                 }
             ).also {
+                // B234: each access unit's RTP timestamp to press timing (null = today)
+                pressTiming?.let { pt -> it.onAccessUnitRtp = { ts, rx -> pt.onAccessUnit(ts, rx) } }
                 it.start()
             }
         // B10: the loss guard on the receiver (null = today)
@@ -2527,6 +2534,12 @@ open class NativeStreamActivity :
             root.put("restart_fast_gate_last_reset", r.gateLastReset)
         }
 
+        // B234: press timing (null = today: no key)
+        pressTiming?.let { pt ->
+            pt.controlRoundTripMs = clientHealthControlRoundTripMs
+            root.put("press_timing", pt.report())
+        }
+
         // B10: the loss guard's mode and counters (null = today: no key)
         lossGuard?.let { g ->
             root.put("loss_guard_mode", g.mode.wire)
@@ -2802,6 +2815,8 @@ open class NativeStreamActivity :
 
     // B10: the loss guard, only with debug.privyhub.loss_guard=<1|count> (null = today).
     private val lossGuard: LossGuard? by lazy { LossGuardFlag.fromSystem()?.let { LossGuard(it) } }
+    // B234: debug.privyhub.press_timing=1 (absent = today: null, no stamp, no hook, no report key)
+    private val pressTiming: PressTiming? by lazy { PressTiming.fromSystem() }
 
     // B5: the stream's Wi-Fi lock, only with debug.privyhub.wifi_lock=<low_latency|high_perf> (null = today).
     private val streamWifiLock: StreamWifiLock? by lazy { StreamWifiLock.fromSystem(this) }
@@ -4563,7 +4578,10 @@ open class NativeStreamActivity :
                         pps = pps,
                         staleOutputMs =
                             requestedStaleOutputMs()
-                    )
+                    ).also { d ->
+                        // B234: the render hook on the rebuilt decoder too (null = today)
+                        pressTiming?.let { pt -> d.onRendered = { p, s -> pt.onRendered(p, s) } }
+                    }
                 surfaceHold?.onDecoderBuilt()
             } catch (error: Exception) {
                 runOnUiThread {

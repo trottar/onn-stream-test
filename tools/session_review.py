@@ -325,6 +325,22 @@ def rung_times(start, end, start_rung, history):
     return {str(k): round(v) for k, v in sorted(at.items())}, steps
 
 
+PRESS_STAGES = ("send_wait", "uplink", "hub_apply", "apply_to_capture", "capture_to_forward", "apply_to_forward",
+                "downlink", "rx_to_shown", "offset")
+
+
+def press_fields(pt):
+    """press_to_shown p50 / p95 and the per-stage medians (ms) from the report's press_timing; None when absent."""
+    pt = pt if isinstance(pt, dict) else {}
+    med = pt.get("stage_p50_ms") if isinstance(pt.get("stage_p50_ms"), dict) else {}
+    out = {"press_presses": pt.get("presses"), "press_to_shown_p50_ms": pt.get("press_to_shown_p50_ms"),
+           "press_to_shown_p95_ms": pt.get("press_to_shown_p95_ms"),
+           "press_control_round_trip_ms": pt.get("control_round_trip_ms")}
+    for k in PRESS_STAGES:
+        out["press_%s_p50_ms" % k] = med.get(k)
+    return out
+
+
 def build_row(start, end, rep, host, keeper, wan, glog, hb, hs, fr, rec, gaps):
     length = end - start
     mins = length / 60.0 if length > 0 else None
@@ -442,6 +458,8 @@ def build_row(start, end, rep, host, keeper, wan, glog, hb, hs, fr, rec, gaps):
         "onn_thermal_max": max(therm_hb) if therm_hb else therm.get("status_max"),
         "link_rssi_p50": med(rssi), "link_rssi_min": min(rssi) if rssi else None, "link_tx_mbps_p50": med(tx),
         "keeper_rssi": (keeper or {}).get("rssi"),
+        # B234: the client report's press timing (debug.privyhub.press_timing=1 with PRIVYHUB_PRESS_TIMING=1); empty when absent
+        **press_fields(rep.get("press_timing")),
         "sources": {"client_report": True, "keeper_row": bool(keeper), "wan_row": bool(wan), "game_log": bool(glog),
                     "heartbeat_rows": len(hb), "host_samples": len(hs), "frame_rows": len(fr), "recovery_rows": len(rec),
                     "ctrl_gap_rows": len(gaps)},
@@ -719,8 +737,144 @@ def catchup(paths, now=None, out=print, settle_min=10.0):
     play = [r for r in rows if r["played"] == "yes"]
     for r in play:
         review(paths, r["id"], out=lambda s: None)
-    out("catchup: %d added, %d skipped as not play" % (len(play), len(rows) - len(play)))
+    raw_line = []
+    keep_raw(paths, now=now, out=raw_line.append)      # B232: every play session without a raw copy, backfill included
+    out("catchup: %d added, %d skipped as not play; %s" % (len(play), len(rows) - len(play), raw_line[0]))
     return len(play), len(rows) - len(play)
+
+
+# ------------------------------------------------------------------------------------------- B232: raw rows kept
+RAW_SOURCES = (("heartbeat", "native_stream_heartbeat.log", "received_at_utc", "sequence"),
+               ("frames", "native_frame_sizes.jsonl", "at_utc", None),
+               ("host", "host_resource_samples.jsonl", "at_utc", None),
+               ("recovery", "native_stream_recovery.log", "at_utc", "event"),
+               ("ladder", "adaptive_bitrate_shadow.jsonl", "at_utc", "event"))
+# Keys never copied: pad ids, game paths, device names, anything that could name a place or a thing.
+RAW_DROP_KEYS = {"pad", "pads", "state_file", "keys", "devices", "device_args", "title", "serial", "mac", "ssid",
+                 "address", "ip", "endpoint", "capture_description", "label_text"}
+RAW_BATCH = 25
+
+
+def scrub(o):
+    """A copy with RAW_DROP_KEYS removed at every depth, any key naming a file or path (but path_class) removed,
+    and any string holding a path separator removed."""
+    if isinstance(o, dict):
+        out = {}
+        for k, v in o.items():
+            kl = str(k).lower()
+            if kl in RAW_DROP_KEYS or (("file" in kl or "path" in kl) and kl != "path_class"):
+                continue
+            if isinstance(v, str) and ("/" in v or "\\" in v):
+                continue
+            out[k] = scrub(v)
+        return out
+    if isinstance(o, list):
+        return [scrub(v) for v in o if not (isinstance(v, str) and ("/" in v or "\\" in v))]
+    return o
+
+
+def raw_dir(paths):
+    return os.path.join(os.path.dirname(paths.table), "raw")
+
+
+def raw_index(paths):
+    idx = {}
+    for r in jsonl(os.path.join(raw_dir(paths), "index.jsonl")):
+        if r.get("id"):
+            idx[r["id"]] = r
+    return idx
+
+
+def _file_span(p, tkey):
+    """(first t, last t) of a log file from its first and last parsable rows; (None, None) if none."""
+    first = last = None
+    try:
+        with open(p, "rb") as fh:
+            for line in fh:
+                try:
+                    first = ts(json.loads(line).get(tkey))
+                except ValueError:
+                    continue
+                if first is not None:
+                    break
+            fh.seek(0, 2)
+            size = fh.tell()
+            fh.seek(max(0, size - 262144))
+            for line in fh.read().splitlines()[::-1]:
+                try:
+                    last = ts(json.loads(line).get(tkey))
+                except ValueError:
+                    continue
+                if last is not None:
+                    break
+    except OSError:
+        pass
+    return first, last
+
+
+def keep_raw(paths, now=None, out=print):
+    """B232: for every play session in the table without a raw copy, its rows from every kept copy of the five
+    logs, scrubbed, into raw/<id>.jsonl.gz (temp file, then a rename). Never twice, never removed; a session with no
+    rows anywhere is noted "summary only". Returns (with_raw, new, summary_only, bytes)."""
+    import bisect
+    import gzip
+    rdir = raw_dir(paths)
+    idx = raw_index(paths)
+    play = sorted((r for r in read_table(paths.table) if r.get("played") == "yes"), key=lambda r: r["start_utc"])
+    todo = [r for r in play if r["id"] not in idx and not os.path.exists(os.path.join(rdir, r["id"] + ".jsonl.gz"))]
+    new = 0
+    if todo:
+        os.makedirs(rdir, exist_ok=True)
+        spans = {}
+        for src, name, tkey, _ in RAW_SOURCES:
+            spans[src] = [(p,) + _file_span(p, tkey) for p in paths.stream_files(name)]
+        for b in range(0, len(todo), RAW_BATCH):
+            batch = todo[b:b + RAW_BATCH]
+            win = [(ts(r["start_utc"]) - 1, ts(r["end_utc"]) + 2, r["id"]) for r in batch]
+            starts = [w[0] for w in win]
+            lo, hi = min(w[0] for w in win), max(w[1] for w in win)
+            got = {w[2]: {} for w in win}
+            for src, name, tkey, kkey in RAW_SOURCES:
+                for p, f0, f1 in spans[src]:
+                    if f0 is not None and f1 is not None and (f1 < lo or f0 > hi):
+                        continue
+                    for row in jsonl(p):
+                        t = ts(row.get(tkey))
+                        if t is None or t < lo or t > hi:
+                            continue
+                        i = bisect.bisect_right(starts, t) - 1
+                        for j in (i, i - 1):
+                            if 0 <= j < len(win) and win[j][0] <= t <= win[j][1]:
+                                key = (src, round(t, 3), str(row.get(kkey)) if kkey else "")
+                                got[win[j][2]].setdefault(key, json.dumps(
+                                    {"src": src, "t": iso(t), "row": scrub(row)}, sort_keys=True))
+            for r in batch:
+                rows = got[r["id"]]
+                counts = {}
+                for (src, _, _) in rows:
+                    counts[src] = counts.get(src, 0) + 1
+                entry = {"id": r["id"], "at_utc": iso(time.time()), "rows": counts}
+                if rows:
+                    final = os.path.join(rdir, r["id"] + ".jsonl.gz")
+                    tmp = final + ".tmp"
+                    with gzip.open(tmp, "wt", compresslevel=9) as fh:
+                        for key in sorted(rows, key=lambda k: (k[1], k[0], k[2])):
+                            fh.write(rows[key] + "\n")
+                    os.replace(tmp, final)
+                    entry.update(status="raw", bytes=os.path.getsize(final))
+                    new += 1
+                else:
+                    entry.update(status="summary only", why="no row of the five logs is kept for its span")
+                with open(os.path.join(rdir, "index.jsonl"), "a") as fh:
+                    fh.write(json.dumps(entry, sort_keys=True) + "\n")
+                idx[r["id"]] = entry
+    with_raw = sum(1 for r in play if os.path.exists(os.path.join(rdir, r["id"] + ".jsonl.gz")))
+    summary = sum(1 for r in play if (idx.get(r["id"]) or {}).get("status") == "summary only")
+    used = sum(os.path.getsize(os.path.join(rdir, f)) for f in os.listdir(rdir)) if os.path.isdir(rdir) else 0
+    out("raw: %d play sessions with raw rows (%d new), %d summary only, %.1f MB in %s"
+        % (with_raw, new, summary, used / 1e6, os.path.relpath(rdir, paths.repo)))
+    return with_raw, new, summary, used
+
 
 
 def after_session(paths, environ=None, out=print, settle_min=2.5, now=None):

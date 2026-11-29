@@ -94,6 +94,10 @@ class NativeControllerSender(
     @Volatile
     var keyframeTick: (() -> ByteArray?)? = null
 
+    // B234: the press stamp and the hub's frame tags (debug.privyhub.press_timing=1 via the activity; null = today)
+    @Volatile
+    var pressTiming: PressTiming? = null
+
     // B34: stable slots, gamepads only (debug.privyhub.pad_slots=stable via the activity; null = today)
     @Volatile
     var padSlots: PadSlots? = null
@@ -252,6 +256,9 @@ class NativeControllerSender(
                 state.digitalRt =
                     event.action == KeyEvent.ACTION_DOWN
             }
+
+            // B234: the newest input event (null = today)
+            pressTiming?.noteEvent(event.eventTime, event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0)
         }
 
         return true
@@ -412,6 +419,7 @@ class NativeControllerSender(
 
         synchronized(lock) {
             val state = states[player]
+            val buttonsBefore = state.buttons
 
             state.lx = toStick(lx)
             state.ly = toStick(-ly)
@@ -446,6 +454,9 @@ class NativeControllerSender(
                 state.buttons =
                     state.buttons or XUSB_DPAD_DOWN
             }
+
+            // B234: the newest input event; a d-pad newly down is a press (null = today)
+            pressTiming?.noteEvent(event.eventTime, (state.buttons and buttonsBefore.inv()) != 0)
         }
 
         motionEvents.incrementAndGet()
@@ -628,6 +639,9 @@ class NativeControllerSender(
                 port
             )
 
+            // B234: the hub's frame tags arrive on this socket (null = today: nothing reads it)
+            pressTiming?.let { pt -> startTagReader(socket, pt) }
+
             while (running) {
                 val snapshots =
                     synchronized(lock) {
@@ -635,6 +649,8 @@ class NativeControllerSender(
                             states[it].copy()
                         }
                     }
+                // B234: one stamp for this loop's packets (null = today: flags 0, the send time)
+                val stamp = pressTiming?.stamp()
 
                 for (
                     player in
@@ -679,11 +695,11 @@ class NativeControllerSender(
                                 )
                                 put(1.toByte())
                                 put(player.toByte())
-                                putShort(0.toShort())
+                                putShort((stamp?.first ?: 0).toShort())
                                 putInt(sequence)
                                 putLong(
-                                    System.nanoTime() /
-                                        1000L
+                                    stamp?.second ?: (System.nanoTime() /
+                                        1000L)
                                 )
                                 putInt(snapshot.buttons)
                                 putShort(snapshot.lx)
@@ -737,6 +753,22 @@ class NativeControllerSender(
     }
 
     /** B32: every player's state neutral (no button held, sticks centred); the device map and the loop are kept. */
+    // B234: the hub's PHF1 frame tags, read until the socket closes
+    private fun startTagReader(socket: DatagramSocket, pt: PressTiming) {
+        Thread({
+            val buf = ByteArray(256)
+            while (running && !socket.isClosed) {
+                try {
+                    val p = DatagramPacket(buf, buf.size)
+                    socket.receive(p)
+                    pt.onTag(p.data, p.length)
+                } catch (_: Exception) {
+                    if (socket.isClosed) break
+                }
+            }
+        }, "PrivyHub-Press-Tags").apply { isDaemon = true; start() }
+    }
+
     fun neutralize() {
         synchronized(lock) {
             for (state in states) {

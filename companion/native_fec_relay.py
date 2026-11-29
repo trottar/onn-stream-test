@@ -16,6 +16,14 @@ from typing import Any
 from games.log_rotation import append_line
 import native_fec_rs
 
+# B234: the frame tag (the newest stamped input applied before the frame's capture), only with
+# PRIVYHUB_PRESS_TIMING=1. Absent = today: nothing imported, the hook in _handle_rtp skipped.
+_press_timing = None
+if (os.environ.get("PRIVYHUB_PRESS_TIMING") or "").strip() == "1":
+    import press_timing as _press_timing_mod
+
+    _press_timing = _press_timing_mod.shared_from_environ(os.environ)
+
 
 # G8-P1: the impairment shim, only with PRIVYHUB_IMPAIRMENT set. Absent = today:
 # nothing imported, the same port bound, the same target, no thread, no file.
@@ -580,6 +588,8 @@ class NativeVideoFecRelay:
             self._note_frame_packet(
                 parsed
             )
+            if _press_timing is not None:   # B234: a frame's first packet, into the send now
+                _press_timing.on_frame_packet(parsed.timestamp, parsed.ssrc, time.monotonic())
 
         if self.pacing_us > 0:
             self._handle_rtp_paced(

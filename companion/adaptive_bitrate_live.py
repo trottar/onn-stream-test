@@ -152,6 +152,14 @@ if (os.environ.get("PRIVYHUB_START_RUNG") or "").strip():
 
     START_RUNG = _start_rung.shared_from_environ(os.environ)
 
+# B233: no step up while a starved window lies in the last 180 s, only with
+# PRIVYHUB_STEP_HOLD_STARVED=1. Absent = today: nothing imported, every hook below skipped.
+STEP_HOLD = None
+if (os.environ.get("PRIVYHUB_STEP_HOLD_STARVED") or "").strip() == "1":
+    import step_hold as _step_hold
+
+    STEP_HOLD = _step_hold.from_environ(os.environ)
+
 try:  # the reference profile's id; a pure module, safe for the unit tests
     from native_stream_profiles import NATIVE_GAME_720P60_REFERENCE as _REFERENCE_PROFILE
     REFERENCE_PROFILE_ID = _REFERENCE_PROFILE.id
@@ -332,6 +340,8 @@ class LivePolicy(ab.ShadowPolicy):
         self.refused: dict[str, int] = {}
         self.last_refusal_key: tuple[str, str] | None = None
         self.rate_limited_now = False
+        if STEP_HOLD is not None:   # B233
+            STEP_HOLD.reset(self)
 
     def end_session(self) -> None:
         """`session_ended`: back to the reference, every timer cleared (C1)."""
@@ -469,6 +479,11 @@ class LivePolicy(ab.ShadowPolicy):
         if left > 0:
             return self._refuse(kind, "hold_down", target, m, injected=injected, state=ab.HOLD_DOWN,
                                 hold_down_left_reports=left)
+        if STEP_HOLD is not None and direction == "up":   # B233: a starved window in the last 180 s
+            held = STEP_HOLD.blocks(self, int(ctx.get("clock_ms", elapsed)))
+            if held is not None:
+                return self._refuse(kind, _step_hold.REASON, target, m, injected=injected, state=ab.HOLD_DOWN,
+                                    **held)
         if target == RUNG_KBPS and self.rung_left_clock_ms is not None:
             # C5-M5: no entry for 10 minutes after a leave.
             since = int(ctx.get("clock_ms", elapsed)) - self.rung_left_clock_ms
@@ -605,6 +620,8 @@ class LivePolicy(ab.ShadowPolicy):
         self.reports += 1
         if self.reports_since_action is not None:
             self.reports_since_action += 1
+        if STEP_HOLD is not None:   # B233: every fresh, distinct report into its 5-report window
+            STEP_HOLD.note(self, s, int(ctx.get("clock_ms", elapsed)))
 
         self.last_clean = self.increase_clean(s)
         if self.actuator_failed:
@@ -927,6 +944,8 @@ class LiveController:
         """Called once per accepted client report. Never raises."""
         try:
             s = ab._sample(telemetry)
+            if STEP_HOLD is not None:   # B233: the report's stale drops beside the sample (no row writes it)
+                s = STEP_HOLD.sample(s, telemetry)
             with self._lock:
                 self._last_observed_unix_ms = int(time.time() * 1000)
                 if stream_bitrate_kbps:
