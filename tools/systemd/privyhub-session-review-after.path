@@ -1,0 +1,8 @@
+[Unit]
+Description=PrivyHub session review after every session (B228; a new client end-of-session report starts it; does nothing unless PRIVYHUB_SESSION_REVIEW=1)
+
+[Path]
+PathChanged=%h/Projects/onn-stream-test/logs/games/decoder_sessions
+
+[Install]
+WantedBy=default.target

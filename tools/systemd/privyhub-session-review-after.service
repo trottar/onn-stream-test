@@ -1,0 +1,14 @@
+[Unit]
+Description=PrivyHub session review after a session (B228; behind PRIVYHUB_SESSION_REVIEW=1 in ~/.config/privyhub/session_review.env, absent now)
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Projects/onn-stream-test
+EnvironmentFile=-%h/.config/privyhub/session_review.env
+# the keeper writes its session row about two minutes after the end; wait for it, then settle 2.5 min
+ExecStartPre=/bin/sleep 180
+ExecStart=/usr/bin/python3 -B %h/Projects/onn-stream-test/tools/session_review.py after-session --settle-min 2.5
+Nice=19
+CPUSchedulingPolicy=idle
+IOSchedulingClass=idle
+TimeoutStartSec=30min

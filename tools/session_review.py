@@ -1,0 +1,943 @@
+#!/usr/bin/env python3
+"""B226 / B228 — one row per stream session, kept and added to; a standing review against the history.
+
+  python3 tools/session_review.py ingest   [--table T] [--settle-min 10]
+  python3 tools/session_review.py report   [--table T]            (B227's tables, play sessions only)
+  python3 tools/session_review.py minutes  <UTC start> [<UTC end>]  (minute by minute from the raw rows)
+  python3 tools/session_review.py review   [--session ID] [--table T]
+  python3 tools/session_review.py catchup  (daily: ingest then review each one added; see CATCHUP RULES)
+  python3 tools/session_review.py after-session   (the hook: does nothing unless PRIVYHUB_SESSION_REVIEW=1)
+
+Read-only on every hub log. Writes only the table (default logs/session_review/sessions.jsonl, git-ignored by the
+repo's `logs/` line), logs/session_review.jsonl (reviews) and logs/session_review/proposals.jsonl. Nothing it
+writes is read by the companion; nothing adopts itself.
+
+Records hold no address, MAC, SSID, endpoint, serial, pad id, title, game id or game path: a session is named by its
+UTC start and system, pads are counted, never named.
+
+THE PLAY RULE (every statistic uses played == "yes" only):
+  played "yes"  = a stream the onn reported (a client end-of-session report), at least 60 s long, at least one pad
+                  joined, and pad input seen (the heartbeat's updates_by_player rose, or, where no heartbeat rows
+                  are kept, the report's controller.motion_events > 0).
+  played "not known" = at least 60 s but the record holds no pad count (the client's reports and the heartbeat
+                  carry pads from 2026-11-03 on): kept in the table, left out of the play statistics.
+  played "no"   = anything else, with why: "launch only (no stream report: bench, solo-less test or launch check)",
+                  "under 60 s", "no pad joined", "no pad input (unattended)".
+  An absent field is None (empty), never guessed.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as _dt
+import glob
+import json
+import os
+import re
+import statistics
+import sys
+import time
+
+SCHEMA = "privyhub_session_review_row_v1"
+REVIEW_SCHEMA = "privyhub_session_review_v1"
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+FLAG = "PRIVYHUB_SESSION_REVIEW"
+
+# Measures the review scores (higher = worse for all of them).
+MEASURES = [
+    ("stale_per_min", "late frames a minute"),
+    ("starved_share", "starved share"),
+    ("queue_max", "decoder queue max"),
+    ("rtt_p95_ms", "round trip p95"),
+    ("loss_post_fec_per_min", "loss after FEC a minute"),
+    ("audio_underruns_per_10min", "audio underruns per 10 min"),
+    ("pauses_per_10min", "pauses per 10 min"),
+]
+CORE_SYSTEM = {"pcsx2": "ps2", "dolphin": "gc", "snes9x": "snes", "beetle-psx-hw": "ps1", "n64": "n64", "bsnes": "snes", "mupen64plus_next": "n64",
+               "parallel_n64": "n64", "mednafen_psx_hw": "ps1", "mednafen_psx": "ps1", "swanstation": "ps1",
+               "pcsx_rearmed": "ps1", "beetle_psx_hw": "ps1"}
+
+
+# ----------------------------------------------------------------------------------------------- small helpers
+def ts(s):
+    if s is None:
+        return None
+    try:
+        return _dt.datetime.fromisoformat(str(s).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def iso(t):
+    return _dt.datetime.fromtimestamp(t, _dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def pct(vals, q):
+    v = sorted(x for x in vals if x is not None)
+    if not v:
+        return None
+    k = (len(v) - 1) * q
+    lo = int(k)
+    hi = min(lo + 1, len(v) - 1)
+    return round(v[lo] + (v[hi] - v[lo]) * (k - lo), 3)
+
+
+def med(vals):
+    return pct(vals, 0.5)
+
+
+def rnd(x, n=2):
+    return None if x is None else round(x, n)
+
+
+def jsonl(path):
+    try:
+        with open(path, "r", errors="replace") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line.startswith("{"):
+                    continue
+                try:
+                    yield json.loads(line)
+                except ValueError:
+                    continue
+    except OSError:
+        return
+
+
+class Paths:
+    """Where the hub keeps things. Tests point every one of these at a made-up folder."""
+
+    def __init__(self, repo=REPO, diag=None, extras=None, table=None):
+        self.repo = repo
+        self.games = os.path.join(repo, "logs", "games")
+        self.archive = os.path.join(self.games, "stream_log_archive")
+        self.decoder = os.path.join(self.games, "decoder_sessions")
+        self.wan = os.path.join(repo, "logs", "wan_sessions.jsonl")
+        self.diag = diag if diag is not None else os.path.expanduser("~/privyhub_diag")
+        # Older copies of the 2-s rows the hub still holds outside logs/ (Code's earlier scratch copies of the
+        # real logs). Only rows are read; they are de-duplicated against the others.
+        self.extras = extras if extras is not None else [
+            os.path.expanduser("~/privyhub_ml_r1/work/merged"), os.path.expanduser("~/privyhub_g4_s4/logs")]
+        self.table = table or os.path.join(repo, "logs", "session_review", "sessions.jsonl")
+        self.reviews = os.path.join(os.path.dirname(os.path.dirname(self.table)), "session_review.jsonl")
+        self.proposals = os.path.join(os.path.dirname(self.table), "proposals.jsonl")
+
+    def stream_files(self, name):
+        """Every kept copy of one hub log: rotations, the live file, the keeper's chunks, older scratch copies."""
+        out = sorted(glob.glob(os.path.join(self.archive, name + ".*")), reverse=True)
+        out.append(os.path.join(self.games, name))
+        out += sorted(glob.glob(os.path.join(self.diag, "*", "raw", "games__" + name, "*")))
+        for e in self.extras:
+            out.append(os.path.join(e, name))
+        return [p for p in out if os.path.isfile(p)]
+
+
+def load_stream(paths, name, tkey, extract, since=None):
+    """Rows of one log, de-duplicated on (time, extract's key), sorted by time; rows before `since` skipped."""
+    seen = {}
+    for p in paths.stream_files(name):
+        for r in jsonl(p):
+            t = ts(r.get(tkey))
+            if t is None or (since is not None and t < since):
+                continue
+            row = extract(r)
+            if row is None:
+                continue
+            seen[(round(t, 3), row.get("_k"))] = (t, row)
+    return sorted(seen.values(), key=lambda x: x[0])
+
+
+def window(rows, a, b):
+    """Rows with a <= t <= b (rows sorted)."""
+    import bisect
+    keys = [r[0] for r in rows]
+    return rows[bisect.bisect_left(keys, a):bisect.bisect_right(keys, b)]
+
+
+# ------------------------------------------------------------------------------------------------- extractors
+def ex_heartbeat(r):
+    upd = r.get("updates_by_player")
+    return {"_k": r.get("sequence"), "seq": r.get("sequence"), "thermal": r.get("thermal_status"),
+            "rssi": r.get("link_rssi_dbm"), "tx": r.get("link_tx_mbps"), "upd": sum(upd) if isinstance(upd, list) else None,
+            "joined": r.get("players_joined"), "pads": len(r["pad_slots"]) if isinstance(r.get("pad_slots"), list) else None,
+            "rendered": r.get("rendered_frames"), "elapsed": r.get("elapsed_ms"), "age": r.get("last_output_age_ms"),
+            "au": r.get("audio_underruns"), "lost": r.get("lost_packets"), "fecrec": r.get("fec_recovered_packets")}
+
+
+def ex_host(r):
+    procs = r.get("procs") or {}
+    emu = None
+    for k in ("retroarch", "pcsx2", "dolphin"):
+        if isinstance(procs.get(k), dict) and procs[k].get("cpu_pct") is not None:
+            emu = procs[k]["cpu_pct"]
+    enc = (procs.get("encoder") or {}).get("cpu_pct") if isinstance(procs.get("encoder"), dict) else None
+    la = r.get("loadavg")
+    return {"_k": None, "load1": la[0] if isinstance(la, list) and la else None, "temp": r.get("host_thermal_c"),
+            "enc_cpu": enc, "emu_cpu": emu}
+
+
+def ex_frames(r):
+    return {"_k": None, "frames": r.get("frames"), "over": r.get("frames_over_cap")}
+
+
+def ex_recovery(r):
+    ev = r.get("event")
+    if ev not in ("desync_pause", "client_stall", "surface_lost", "input_release", "gave_up_saved",
+                  "encoder_restart", "session_started", "session_ended", "resumed", "remote_config"):
+        return None
+    out = {"_k": ev, "event": ev}
+    for k in ("trigger", "reason", "why", "outcome", "age_ms", "away_ms", "recovering_ms", "via", "class"):
+        if k in r and isinstance(r[k], (str, int, float, type(None))):
+            out[k] = r[k]
+    return out
+
+
+def ex_gap(r):
+    return {"_k": None, "gap_ms": r.get("gap_ms")}
+
+
+def ex_shadow(r):
+    if r.get("mode") != "live":
+        return None
+    return {"_k": r.get("event"), "event": r.get("event"), "acted": r.get("acted"), "level": r.get("level_kbps"),
+            "path": r.get("path_class")}
+
+
+# --------------------------------------------------------------------------------------------------- the spine
+def local_name_to_utc(fname):
+    """Per-session game logs are named in the hub's local time (America/New_York)."""
+    m = re.match(r"(\d{8})-(\d{6})-(.+)\.log$", fname)
+    if not m:
+        return None, None
+    try:
+        from zoneinfo import ZoneInfo
+        d = _dt.datetime.strptime(m.group(1) + m.group(2), "%Y%m%d%H%M%S").replace(tzinfo=ZoneInfo("America/New_York"))
+    except Exception:
+        return None, None
+    rest = m.group(3)
+    sysm = re.match(r"game_([a-z0-9]+)_", rest)
+    system = sysm.group(1) if sysm else {"ps2": "ps2", "gamecube": "gc", "party": "party"}.get(rest, rest.split("_")[0])
+    return d.timestamp(), system
+
+
+def game_logs(paths):
+    """(launch_t, last_t, system, players) for every per-session game log; nothing else is kept from it."""
+    out = []
+    for p in glob.glob(os.path.join(paths.games, "2*-*.log")):
+        t0, system = local_name_to_utc(os.path.basename(p))
+        if t0 is None:
+            continue
+        last, players = t0, None
+        try:
+            with open(p, errors="replace") as fh:
+                for line in fh:
+                    m = re.match(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z) ", line)
+                    if m:
+                        t = ts(m.group(1))
+                        if t and t > last:
+                            last = t
+                    m = re.search(r"players=(\d)|ports=(\d)", line)
+                    if m and players is None:
+                        players = int(m.group(1) or m.group(2))
+        except OSError:
+            continue
+        out.append((t0, last, system, players))
+    out.sort()
+    return out
+
+
+def decoder_reports(paths):
+    out = []
+    for p in glob.glob(os.path.join(paths.decoder, "native_decoder_*.json")):
+        try:
+            with open(p) as fh:
+                j = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        end = ts(j.get("received_at_utc"))
+        rep = j.get("report") or {}
+        dur = rep.get("duration_ms")
+        if end is None or not isinstance(dur, (int, float)):
+            continue
+        out.append((end - dur / 1000.0, end, rep, j.get("host") or {}))
+    out.sort(key=lambda x: x[0])
+    return out
+
+
+def session_id(start, system):
+    return _dt.datetime.fromtimestamp(start, _dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + (system or "unknown")
+
+
+def nearest(rows, t, tol, key):
+    best = None
+    for r in rows:
+        d = abs(key(r) - t)
+        if d <= tol and (best is None or d < best[0]):
+            best = (d, r)
+    return best[1] if best else None
+
+
+def wan_match(wan_rows, start, end, next_start=None, used=()):
+    """The wan row this stream closed: closed within [end-60 s, end+180 s] with its 2-s reports within
+    max(30 s, 25 %) of the stream's length, or closed later (up to 30 min, never after the next stream's start + 60 s:
+    the hub closes a row at the next start) with its reports within max(30 s, 10 %); the nearest such."""
+    length = end - start
+    late_limit = end + 1800 if next_start is None else min(end + 1800, next_start + 60)
+    best = None
+    for r in wan_rows:
+        c = r["closed_unix_s"]
+        if round(c, 3) in used:
+            continue
+        rl = (r.get("reports") or 0) * 2.0
+        if end - 60 <= c <= end + 180:
+            if abs(rl - length) > max(30.0, 0.25 * length):
+                continue
+        elif end + 180 < c <= late_limit:
+            if abs(rl - length) > max(30.0, 0.10 * length):
+                continue
+        else:
+            continue
+        score = abs(c - end) + abs(rl - length)
+        if best is None or score < best[0]:
+            best = (score, r)
+    return best[1] if best else None
+
+
+# ---------------------------------------------------------------------------------------------------- one row
+def rung_times(start, end, start_rung, history):
+    """Seconds at each rung and the steps, from the keeper's start_rung and 'HH:MM:SS a->b ...' history."""
+    if start_rung is None:
+        return None, None
+    steps, cur, t_prev, at = [], start_rung, start, {}
+    day0 = _dt.datetime.fromtimestamp(start, _dt.timezone.utc).date()
+    for h in history or []:
+        m = re.match(r"(\d\d):(\d\d):(\d\d) (\d+)->(\d+)(.*)", str(h))
+        if not m:
+            continue
+        t = _dt.datetime(day0.year, day0.month, day0.day, int(m.group(1)), int(m.group(2)), int(m.group(3)),
+                         tzinfo=_dt.timezone.utc).timestamp()
+        if t < start - 60:
+            t += 86400
+        at[cur] = at.get(cur, 0) + max(0.0, t - t_prev)
+        steps.append({"t": iso(t), "from": int(m.group(4)), "to": int(m.group(5)), "how": m.group(6).strip() or None})
+        cur, t_prev = int(m.group(5)), t
+    at[cur] = at.get(cur, 0) + max(0.0, end - t_prev)
+    return {str(k): round(v) for k, v in sorted(at.items())}, steps
+
+
+def build_row(start, end, rep, host, keeper, wan, glog, hb, hs, fr, rec, gaps):
+    length = end - start
+    mins = length / 60.0 if length > 0 else None
+    dec = rep.get("decoder") or {}
+    vid = rep.get("video") or {}
+    aud = rep.get("audio") or {}
+    ctl = rep.get("controller") or {}
+    therm = rep.get("thermal") or {}
+    system = None
+    if keeper and (keeper.get("system") or keeper.get("core")):
+        system = keeper.get("system") or CORE_SYSTEM.get(keeper.get("core"), keeper.get("core"))
+    elif glog:
+        system = glog[2]
+    if system == "gamecube":
+        system = "gc"
+    # pads joined: the heartbeat's max, else the report's
+    hb_joined = [r["joined"] for _, r in hb if r.get("joined") is not None]
+    hb_pads = [r["pads"] for _, r in hb if r.get("pads") is not None]
+    pads = max(hb_joined) if hb_joined else (rep.get("players_joined") if rep.get("players_joined") is not None else
+                                            (len(rep["pad_slots"]) if isinstance(rep.get("pad_slots"), list) and rep["pad_slots"] else
+                                             (keeper.get("players") if keeper else None)))
+    if pads is None and hb_pads:
+        pads = max(hb_pads)
+    upd = [r["upd"] for _, r in hb if r.get("upd") is not None]
+    pad_updates = (max(upd) - min(upd)) if len(upd) >= 2 else None
+    motion = ctl.get("motion_events")
+    # the play rule
+    if length < 60:
+        played, why = "no", "under 60 s"
+    elif pads is None:
+        played, why = "not known", "pads and pad input not recorded (before 2026-11-03)"
+    elif not pads:
+        played, why = "no", "no pad joined"
+    elif (pad_updates is not None and pad_updates > 0) or (pad_updates is None and isinstance(motion, (int, float)) and motion > 0):
+        played, why = "yes", "pads joined and pad input seen"
+    else:
+        played, why = "no", "no pad input (unattended)"
+    # wan measures
+    wm = (wan or {}).get("measures") or {}
+
+    def wv(name, *keys):
+        v = (wm.get(name) or {}).get("value")
+        for k in keys:
+            v = v.get(k) if isinstance(v, dict) else None
+        return v
+    windows = (wan or {}).get("windows")
+    starved = ((wan or {}).get("window_counts") or {}).get("starved")
+    rtt50 = wv("rtt_ms", "p50")
+    rtt95 = wv("rtt_ms", "p95")
+    if rtt50 is None and keeper:
+        rtt50, rtt95 = keeper.get("rtt_p50_ms"), keeper.get("rtt_p95_ms")
+    lost = vid.get("lost_packets")
+    rec_p = vid.get("fec_recovered_packets")
+    pauses = {}
+    for _, r in rec:
+        ev = r["event"]
+        if ev in ("session_started", "session_ended", "resumed", "remote_config"):
+            continue
+        k = ev if ev not in ("surface_lost", "desync_pause", "input_release") else \
+            ev + ":" + str(r.get("reason") or r.get("trigger") or r.get("why") or "none")
+        pauses[k] = pauses.get(k, 0) + 1
+    n_pause = sum(v for k, v in pauses.items() if k.split(":")[0] in ("desync_pause", "client_stall", "surface_lost", "gave_up_saved"))
+    holds = sum(v for k, v in pauses.items() if k.startswith("input_release"))
+    gap_ms = [r["gap_ms"] for _, r in gaps if r.get("gap_ms") is not None]
+    frames = [r["frames"] for _, r in fr if r.get("frames") is not None]
+    rungs_at, steps = rung_times(start, end, (keeper or {}).get("start_rung"), (keeper or {}).get("rung_history"))
+    path = wv("overlay_path") or ((keeper or {}).get("path_class"))
+    path = {"direct": "remote-direct", "relayed": "remote-relayed"}.get(path, path)
+    prof = None
+    if rep.get("encoder_gop_frames") is not None:
+        prof = "gop%s fec%s alpha%s %s" % (rep.get("encoder_gop_frames"), rep.get("fec_group_size") if rep.get("fec_enabled") else "off",
+                                           rep.get("host_alpha"), rep.get("capture_backend") or "?")
+    therm_hb = [r["thermal"] for _, r in hb if r.get("thermal") is not None]
+    rssi = [r["rssi"] for _, r in hb if r.get("rssi") is not None]
+    tx = [r["tx"] for _, r in hb if r.get("tx") is not None]
+    rendered_fps = None
+    if vid.get("frames") is not None and length > 0:
+        rendered_fps = vid["frames"] / length
+    row = {
+        "schema": SCHEMA, "id": session_id(start, system), "start_utc": iso(start), "end_utc": iso(end),
+        "length_s": round(length), "system": system, "pads_joined": pads,
+        "pad_updates": pad_updates, "pad_motion_events": motion,
+        "played": played, "played_why": why,
+        "path": path, "profile": prof, "start_rung": (keeper or {}).get("start_rung"),
+        "encoder_cap_kbps": rep.get("encoder_bitrate_kbps"), "rung_s": rungs_at, "rung_steps": steps,
+        "top_rung": max(int(k) for k in rungs_at) if rungs_at else None,
+        "rung_steps_up": None if steps is None else sum(1 for s in steps if s["to"] > s["from"]),
+        "rung_steps_down": None if steps is None else sum(1 for s in steps if s["to"] < s["from"]),
+        "stale_drops": dec.get("stale_output_drops"),
+        "stale_per_min": rnd(dec["stale_output_drops"] / mins, 2) if dec.get("stale_output_drops") is not None and mins else None,
+        "wan_stale_per_min": (wan or {}).get("stale_per_min"),
+        "windows": windows, "starved_windows": starved,
+        "wan_closed_utc": (_dt.datetime.fromtimestamp(wan["closed_unix_s"], _dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ") if wan else None),
+        "starved_share": rnd(starved / windows, 3) if windows and starved is not None else None,
+        "queue_max": dec.get("max_queue_depth"), "wan_queue_max": wv("queue_depth", "max"),
+        "rtt_p50_ms": rtt50, "rtt_p95_ms": rtt95,
+        "loss_pre_fec_per_min": wv("packet_loss_per_min", "pre_fec") if wan else
+        (rnd((lost + (rec_p or 0)) / mins, 2) if lost is not None and mins else None),
+        "loss_post_fec_per_min": wv("packet_loss_per_min", "post_fec") if wan else (rnd(lost / mins, 2) if lost is not None and mins else None),
+        "audio_underruns": aud.get("underruns"),
+        "audio_underruns_per_10min": rnd(aud["underruns"] / mins * 10, 2) if aud.get("underruns") is not None and mins else None,
+        "pauses": pauses if rec else None, "pauses_n": n_pause if rec else None,
+        "pauses_per_10min": rnd(n_pause / mins * 10, 2) if rec and mins else None, "input_holds": holds if rec else None,
+        "ctrl_silences": len(gap_ms) if gaps or keeper else None, "ctrl_silence_max_ms": max(gap_ms) if gap_ms else None,
+        "keeper_silences": (keeper or {}).get("silences"),
+        "hub_load1_p50": med([r["load1"] for _, r in hs]), "hub_load1_max": max([r["load1"] for _, r in hs if r.get("load1") is not None], default=None),
+        "hub_temp_max_c": max([r["temp"] for _, r in hs if r.get("temp") is not None], default=None) if hs else host.get("host_thermal_c"),
+        "hub_encoder_cpu_p50": med([r["enc_cpu"] for _, r in hs]), "hub_emulator_cpu_p50": med([r["emu_cpu"] for _, r in hs]),
+        "hub_sent_fps_p50": med(frames), "hub_sent_fps_p05": pct(frames, 0.05),
+        "hub_send_call_avg_us": wv("sender_pacing", "send_call_avg_us"), "hub_send_call_max_us": wv("sender_pacing", "send_call_max_us"),
+        "emulator_speed": None,   # not recorded at the hub (no frame-time or speed counter is logged)
+        "hub_on_time": (None if not frames else (pct(frames, 0.05) is not None and pct(frames, 0.05) >= 58)),
+        "onn_rendered_fps": rnd(rendered_fps, 2), "onn_dropped_frames": vid.get("dropped_frames"),
+        "onn_max_output_gap_ms": dec.get("max_output_gap_ms"),
+        "onn_thermal_max": max(therm_hb) if therm_hb else therm.get("status_max"),
+        "link_rssi_p50": med(rssi), "link_rssi_min": min(rssi) if rssi else None, "link_tx_mbps_p50": med(tx),
+        "keeper_rssi": (keeper or {}).get("rssi"),
+        "sources": {"client_report": True, "keeper_row": bool(keeper), "wan_row": bool(wan), "game_log": bool(glog),
+                    "heartbeat_rows": len(hb), "host_samples": len(hs), "frame_rows": len(fr), "recovery_rows": len(rec),
+                    "ctrl_gap_rows": len(gaps)},
+    }
+    return row
+
+
+def launch_only_row(g):
+    t0, last, system, players = g
+    return {"schema": SCHEMA, "id": session_id(t0, "gc" if system == "gamecube" else system), "start_utc": iso(t0),
+            "end_utc": iso(last), "length_s": round(last - t0), "system": system, "pads_joined": None,
+            "played": "no", "played_why": "launch only (no stream report: bench, solo-less test or launch check)",
+            "sources": {"client_report": False, "game_log": True}}
+
+
+# ------------------------------------------------------------------------------------------------------ ingest
+def read_table(path):
+    return list(jsonl(path)) if os.path.exists(path) else []
+
+
+def live_now(paths, now=None, quiet_s=120):
+    """A session is live if the newest heartbeat row is younger than quiet_s, or the live log was written then."""
+    now = now or time.time()
+    p = os.path.join(paths.games, "native_stream_heartbeat.log")
+    try:
+        return now - os.path.getmtime(p) < quiet_s
+    except OSError:
+        return False
+
+
+def hb_runs(hb, gap_s=20.0):
+    """Unbroken runs of the client's 2-s heartbeat rows: a new run at a gap over gap_s or a sequence reset."""
+    runs, cur, prev = [], [], None
+    for t, r in hb:
+        if cur and (t - cur[-1][0] > gap_s or (r.get("seq") is not None and prev is not None and r["seq"] < prev)):
+            runs.append(cur)
+            cur = []
+        cur.append((t, r))
+        prev = r.get("seq")
+    if cur:
+        runs.append(cur)
+    out = []
+    for run in runs:
+        if len(run) < 2:
+            continue
+        el = run[0][1].get("elapsed")
+        t0 = run[0][0] - (el / 1000.0 if isinstance(el, (int, float)) and 0 <= el < 30000 else 0.0)
+        out.append((t0, run[-1][0]))
+    return out
+
+
+def ingest(paths, settle_min=10.0, now=None, out=print):
+    now = now or time.time()
+    have = {r["id"] for r in read_table(paths.table)}
+    reps = [x for x in decoder_reports(paths) if x[1] <= now - settle_min * 60]
+    hb = load_stream(paths, "native_stream_heartbeat.log", "received_at_utc", ex_heartbeat)
+    # streams the client never closed with a report (the app left, the onn slept): heartbeat runs no report covers
+    spans = [(x[0], x[1]) for x in reps]
+    for t0, t1 in hb_runs(hb):
+        if t1 > now - settle_min * 60:
+            continue
+        cover = sum(max(0.0, min(t1, b) - max(t0, a)) for a, b in spans)
+        if cover < 0.5 * max(1.0, t1 - t0):
+            reps.append((t0, t1, {"duration_ms": (t1 - t0) * 1000.0}, {}))
+    reps.sort(key=lambda x: x[0])
+    glogs = game_logs(paths)
+    # which game log each stream belongs to: the latest launch at or before the stream's start (+20 s), still
+    # running at the start
+    used = set()
+    cand = []
+    for start, end, rep, host in reps:
+        g = None
+        for i in range(len(glogs) - 1, -1, -1):
+            gl = glogs[i]
+            if gl[2] == "party":
+                continue
+            if gl[0] <= start + 20 and gl[1] >= start - 5:
+                g = gl
+                used.add(i)
+                break
+            if gl[0] < start - 86400:
+                break
+        cand.append((start, end, rep, host, g))
+    keeper_rows = [r for r in jsonl(os.path.join(paths.diag, "sessions.jsonl")) if ts(r.get("end_utc"))]
+    wan_rows = [r for r in jsonl(paths.wan) if r.get("closed_unix_s")]
+    new = []
+    for start, end, rep, host, g in cand:
+        k = nearest(keeper_rows, end, 15, lambda r: ts(r["end_utc"]))
+        system = (k.get("system") or CORE_SYSTEM.get(k.get("core"), k.get("core"))) if k else (g[2] if g else None)
+        sid = session_id(start, "gc" if system == "gamecube" else system)
+        if sid not in have:
+            new.append((start, end, rep, host, g, k))
+    launch_only = []
+    for i, g in enumerate(glogs):
+        if i in used or g[2] == "party" or g[1] > now - settle_min * 60:
+            continue
+        r = launch_only_row(g)
+        if r["id"] not in have:
+            launch_only.append(r)
+    added = []
+    if new:
+        since = min(x[0] for x in new) - 120
+        hs = load_stream(paths, "host_resource_samples.jsonl", "at_utc", ex_host, since)
+        fr = load_stream(paths, "native_frame_sizes.jsonl", "at_utc", ex_frames, since)
+        rec = load_stream(paths, "native_stream_recovery.log", "at_utc", ex_recovery, since)
+        gaps = load_stream(paths, "native_stream_ctrl_gaps.log", "start_utc", ex_gap, since)
+        starts = sorted(x[0] for x in cand)
+        used_wan = {ts(r.get("wan_closed_utc")) for r in read_table(paths.table) if r.get("wan_closed_utc")}
+        used_wan = {round(x, 3) for x in used_wan if x}
+        import bisect
+        for start, end, rep, host, g, k in new:
+            i = bisect.bisect_right(starts, start)
+            w = wan_match(wan_rows, start, end, starts[i] if i < len(starts) else None, used_wan)
+            if w:
+                used_wan.add(round(w["closed_unix_s"], 3))
+            row = build_row(start, end, rep, host, k, w, g, window(hb, start, end + 1), window(hs, start, end),
+                            window(fr, start, end), window(rec, start - 1, end + 2), window(gaps, start, end))
+            if "video" not in rep:
+                row["sources"]["client_report"] = False
+                row["played_why"] += " (no client end-of-session report: heartbeat rows only)"
+            added.append(row)
+    rows = sorted(added + launch_only, key=lambda r: r["start_utc"])
+    if rows:
+        os.makedirs(os.path.dirname(paths.table), exist_ok=True)
+        with open(paths.table, "a") as fh:
+            for r in rows:
+                fh.write(json.dumps(r, sort_keys=True) + "\n")
+    play = sum(1 for r in rows if r["played"] == "yes")
+    out("ingest: %d added (%d play, %d not play or not known), %d already in the table -> %s"
+        % (len(rows), play, len(rows) - play, len(have), os.path.relpath(paths.table, paths.repo)))
+    return rows
+
+
+# ------------------------------------------------------------------------------------------------------ review
+def comparable(history, row, min_n=8):
+    same = [h for h in history if h.get("system") == row.get("system") and h.get("pads_joined") == row.get("pads_joined")]
+    if len(same) >= min_n:
+        return same, "same system and pad count"
+    return history, "all play sessions"
+
+
+def place(vals, x):
+    """(rank, of, better): rank 1 = the worst (none larger), of = the history + this one, better = the share of the
+    history strictly better (smaller) than x. Ties are not worse: a measure everyone shares picks nothing out."""
+    v = [y for y in vals if y is not None]
+    return 1 + sum(1 for y in v if y > x), len(v) + 1, (sum(1 for y in v if y < x) / len(v)) if v else 0.0
+
+
+def plain_line(row, scores, basis):
+    sysname = {"ps1": "PS1", "ps2": "PS2", "gc": "GameCube", "snes": "SNES", "n64": "N64"}.get(row.get("system"), str(row.get("system")))
+    pads = row.get("pads_joined")
+    pw = {1: "one pad", 2: "two pads", 3: "three pads", 4: "four pads"}.get(pads, "%s pads" % pads)
+    head = "%s, %s, %d min" % (sysname, pw, round((row.get("length_s") or 0) / 60))
+    worst = sorted((s for s in scores if s["value"] is not None), key=lambda s: -s["better_share"])
+    if not worst:
+        return head + ": nothing measured to compare."
+    w = worst[0]
+    if w["better_share"] < 0.5:
+        verdict = "better than most of %d (%s)" % (w["of"], basis)
+    else:
+        verdict = "%s %s — %s of %d" % (w["label"], w["value"], "the worst" if w["rank"] == 1 else "number %d worst" % w["rank"], w["of"])
+    why = []
+    up = row.get("rung_steps_up")
+    if up and (row.get("stale_per_min") or 0) > 0:
+        why.append("the ladder climbed %d time%s while the onn dropped late frames" % (up, "" if up == 1 else "s"))
+    if row.get("hub_sent_fps_p05") is not None and row["hub_sent_fps_p05"] < 55:
+        why.append("the hub sent under 55 frames a second in its worst seconds")
+    return head + ": " + verdict + ("; " + "; ".join(why) if why else "") + "."
+
+
+def review(paths, session=None, out=print, write=True):
+    rows = [r for r in read_table(paths.table) if r.get("played") == "yes"]
+    if not rows:
+        out("review: no play sessions in the table")
+        return None
+    rows.sort(key=lambda r: r["start_utc"])
+    row = rows[-1] if session is None else next((r for r in rows if r["id"] == session), None)
+    if row is None:
+        out("review: %s is not a play session in the table" % session)
+        return None
+    history = [r for r in rows if r["start_utc"] < row["start_utc"]]
+    comp, basis = comparable(history, row)
+    scores = []
+    for m, label in MEASURES:
+        x = row.get(m)
+        if x is None:
+            scores.append({"measure": m, "label": label, "value": None, "rank": None, "of": None})
+            continue
+        rank, of, better = place([h.get(m) for h in comp], x)
+        scores.append({"measure": m, "label": label, "value": x, "rank": rank, "of": of, "better_share": round(better, 3),
+                       "p50": med([h.get(m) for h in comp]), "p90": pct([h.get(m) for h in comp], 0.9)})
+    line = plain_line(row, scores, basis)
+    rec = {"schema": REVIEW_SCHEMA, "id": row["id"], "reviewed_at_utc": iso(time.time()), "basis": basis,
+           "history_n": len(history), "comparable_n": len(comp), "scores": scores, "line": line}
+    props = proposals(history + [row])
+    if write:
+        os.makedirs(os.path.dirname(paths.reviews), exist_ok=True)
+        with open(paths.reviews, "a") as fh:
+            fh.write(json.dumps(rec, sort_keys=True) + "\n")
+        os.makedirs(os.path.dirname(paths.proposals), exist_ok=True)
+        with open(paths.proposals, "a") as fh:
+            for p in props:
+                p["after"] = row["id"]
+                fh.write(json.dumps(p, sort_keys=True) + "\n")
+    out(line)
+    return rec
+
+
+def proposals(rows, min_each=5):
+    """Settings the record says would have helped, with the sessions that say so. Never applied."""
+    out = []
+    # 1. Rung steps up with lateness: sessions where the ladder climbed and stale drops rose vs sessions held.
+    climbed = [r for r in rows if (r.get("rung_steps_up") or 0) > 0 and r.get("stale_per_min") is not None]
+    held = [r for r in rows if r.get("rung_steps_up") == 0 and r.get("stale_per_min") is not None]
+    if len(climbed) >= min_each and len(held) >= min_each:
+        a, b = med([r["stale_per_min"] for r in climbed]), med([r["stale_per_min"] for r in held])
+        if a is not None and b is not None and a > 2 * max(b, 0.1):
+            out.append({"proposal": "cap the remote ladder lower or hold it while the onn drops late frames",
+                        "evidence": "late frames a minute, median %s where the ladder climbed (n=%d) vs %s where it did not (n=%d)" % (a, len(climbed), b, len(held)),
+                        "sessions": [r["id"] for r in sorted(climbed, key=lambda r: -r["stale_per_min"])[:10]],
+                        "status": "proposed, not adopted"})
+    # 2. Per pad count: four-pad sessions worse than one/two-pad on the same system.
+    for system in sorted({r.get("system") for r in rows if r.get("system")}):
+        four = [r for r in rows if r.get("system") == system and (r.get("pads_joined") or 0) >= 3 and r.get("stale_per_min") is not None]
+        few = [r for r in rows if r.get("system") == system and (r.get("pads_joined") or 0) in (1, 2) and r.get("stale_per_min") is not None]
+        if len(four) >= min_each and len(few) >= min_each:
+            a, b = med([r["stale_per_min"] for r in four]), med([r["stale_per_min"] for r in few])
+            if a is not None and b is not None and a > 2 * max(b, 0.1):
+                starts = sorted({r.get("start_rung") for r in four if r.get("start_rung") is not None})
+                out.append({"proposal": "%s with three or four pads: hold the ladder at its start rung (%s), no climb; a lower rung needs a new rung"
+                            % (system, "/".join(map(str, starts)) or "not recorded"),
+                            "evidence": "late frames a minute, median %s with 3-4 pads (n=%d) vs %s with 1-2 (n=%d)" % (a, len(four), b, len(few)),
+                            "sessions": [r["id"] for r in four][:10], "status": "proposed, not adopted"})
+    return out
+
+
+# ------------------------------------------------------------------------------------------- catchup and hook
+NIGHTLY = (4 * 60 + 30, 5 * 60 + 30)   # 04:30-05:30Z
+GUARD_MIN = 45
+
+
+def in_quiet_window(t):
+    d = _dt.datetime.fromtimestamp(t, _dt.timezone.utc)
+    m = d.hour * 60 + d.minute
+    a, b = NIGHTLY[0] - GUARD_MIN, NIGHTLY[1]
+    return a <= m < b
+
+
+def lower_priority():
+    """The lowest CPU priority (nice 19) and the idle I/O class (ioprio_set, x86-64 syscall 251); the timer's unit
+    sets both again (Nice=19, IOSchedulingClass=idle, CPUSchedulingPolicy=idle)."""
+    try:
+        os.nice(19)
+    except OSError:
+        pass
+    try:
+        import ctypes
+        import platform
+        if platform.machine() == "x86_64":
+            ctypes.CDLL(None, use_errno=True).syscall(251, 1, 0, 3 << 13)   # IOPRIO_WHO_PROCESS, self, CLASS_IDLE
+    except Exception:
+        pass
+
+
+def catchup(paths, now=None, out=print, settle_min=10.0):
+    now = now or time.time()
+    if in_quiet_window(now):
+        out("catchup: in the nightly window or the 45 minutes before it; nothing done. catchup: 0 added, 0 skipped as not play")
+        return 0, 0
+    if live_now(paths, now):
+        out("catchup: a session is live; nothing done (the next run picks it up). catchup: 0 added, 0 skipped as not play")
+        return 0, 0
+    lower_priority()
+    rows = ingest(paths, settle_min=settle_min, now=now, out=lambda s: None)
+    play = [r for r in rows if r["played"] == "yes"]
+    for r in play:
+        review(paths, r["id"], out=lambda s: None)
+    out("catchup: %d added, %d skipped as not play" % (len(play), len(rows) - len(play)))
+    return len(play), len(rows) - len(play)
+
+
+def after_session(paths, environ=None, out=print, settle_min=2.5, now=None):
+    env = os.environ if environ is None else environ
+    if env.get(FLAG) != "1":
+        return None          # absent = today: nothing runs, nothing printed, nothing written
+    return catchup(paths, now=now, out=out, settle_min=settle_min)
+
+
+# ------------------------------------------------------------------------------------------------- B227 tables
+def week_of(row):
+    d = _dt.datetime.fromisoformat(row["start_utc"].replace("Z", "+00:00"))
+    y, w, _ = d.isocalendar()
+    return "%d-W%02d" % (y, w)
+
+
+def table(rows, key, measures, title, out):
+    groups = {}
+    for r in rows:
+        groups.setdefault(key(r), []).append(r)
+    out("\n### " + title)
+    out("| group | n | " + " | ".join("%s p50 / p90" % m for m in measures) + " |")
+    out("|---|---|" + "---|" * len(measures))
+    for g in sorted(groups, key=lambda x: (x is None, str(x))):
+        rs = groups[g]
+        cells = []
+        for m in measures:
+            v = [r.get(m) for r in rs if r.get(m) is not None]
+            cells.append("%s / %s (n=%d)" % (med(v), pct(v, 0.9), len(v)) if v else "—")
+        out("| %s | %d | %s |" % (g, len(rs), " | ".join(cells)))
+
+
+def bucket(x, edges, unit=""):
+    if x is None:
+        return "not recorded"
+    for e in edges:
+        if x < e:
+            return "<%s%s" % (e, unit)
+    return ">=%s%s" % (edges[-1], unit)
+
+
+BAD_RULE = "late frames >= 10 a minute or starved share >= 0.10"
+
+
+def is_bad(r):
+    return (r.get("stale_per_min") or 0) >= 10 or (r.get("starved_share") or 0) >= 0.10
+
+
+BLAME_RULE = ("the hub if it sent under 58 fps in over 5 % of its seconds; else the link if loss after FEC >= 10 a "
+              "minute or round trip p50 >= 200 ms; else the onn if late frames >= 10 a minute or starved >= 0.10 "
+              "(frames that reached it and waited over 60 ms before the screen); else not known")
+
+
+def blame(r):
+    if r.get("hub_on_time") is False:
+        return "the hub"
+    if (r.get("loss_post_fec_per_min") or 0) >= 10 or (r.get("rtt_p50_ms") or 0) >= 200:
+        return "the link"
+    if (r.get("stale_per_min") or 0) >= 10 or (r.get("starved_share") or 0) >= 0.10:
+        return "the onn"
+    return "not known"
+
+
+def report(paths, out=print):
+    allrows = read_table(paths.table)
+    rows = [r for r in allrows if r.get("played") == "yes"]
+    why = {}
+    for r in allrows:
+        why[r.get("played_why")] = why.get(r.get("played_why"), 0) + 1
+    out("rows %d; play %d; by rule: %s" % (len(allrows), len(rows), json.dumps(why, sort_keys=True)))
+    M = ["stale_per_min", "starved_share", "queue_max", "rtt_p50_ms", "rtt_p95_ms", "loss_post_fec_per_min",
+         "audio_underruns_per_10min", "pauses_per_10min"]
+    table(rows, week_of, M, "By week (play sessions)", out)
+    table(rows, lambda r: r.get("system"), M[:3] + ["pauses_per_10min"], "By system", out)
+    table(rows, lambda r: r.get("pads_joined"), M[:3] + ["pauses_per_10min"], "By pads joined", out)
+    table(rows, lambda r: r.get("top_rung"), M[:3], "By the highest rung reached (keeper start_rung + rung_history)", out)
+    table(rows, lambda r: None if r.get("rung_steps_up") is None else min(r["rung_steps_up"], 3), M[:3], "By rung steps up (keeper rung_history; 3 = 3 or more)", out)
+    table(rows, lambda r: r.get("profile"), M[:3], "By profile (gop / fec / alpha / capture)", out)
+    table(rows, lambda r: bucket((r.get("length_s") or 0) / 60, [5, 15, 30, 60], " min"), M[:3], "By length", out)
+    table(rows, lambda r: bucket(r.get("hub_load1_p50"), [2, 4, 6]), M[:3], "By hub load (load1 p50)", out)
+    table(rows, lambda r: bucket(r.get("hub_temp_max_c"), [60, 70, 80], " C"), M[:3], "By hub heat (max)", out)
+    table(rows, lambda r: r.get("onn_thermal_max"), M[:3], "By the onn's thermal status (max)", out)
+    table(rows, lambda r: bucket(r.get("link_rssi_p50"), [-75, -67, -60], " dBm"), M[:3], "By the link's signal (rssi p50)", out)
+    table(rows, lambda r: r.get("path"), M[:3], "By path", out)
+    table(rows, lambda r: bucket(r.get("hub_sent_fps_p05"), [50, 55, 58], " fps"), M[:3], "By the hub's sent frame rate (p05 of 1-s rows)", out)
+    # held fixed: system and path, then pads
+    table(rows, lambda r: "%s %s" % (r.get("system"), r.get("path")), M[:3], "By system and path together", out)
+    table([r for r in rows if r.get("system") == "ps2" and str(r.get("path")).startswith("remote")],
+          lambda r: r.get("pads_joined"), M[:5], "PS2 away from home only, by pads joined", out)
+    table([r for r in rows if r.get("system") == "ps1" and r.get("path") == "lan"],
+          lambda r: r.get("pads_joined"), M[:5], "PS1 at home only, by pads joined", out)
+    table([r for r in rows if str(r.get("path")).startswith("remote")], lambda r: r.get("top_rung"), M[:5],
+          "Away from home only, by the highest rung reached", out)
+    table([r for r in rows if str(r.get("path")).startswith("remote")], week_of, M[:5], "Away from home only, by week", out)
+    table([r for r in rows if r.get("path") == "lan"], week_of, M[:3], "At home only, by week", out)
+    # bad against good
+    bad = [r for r in rows if is_bad(r)]
+    out("\n### Bad sessions (%s): %d of %d play sessions" % (BAD_RULE, len(bad), len(rows)))
+    factors = [("system", lambda r: r.get("system")), ("path", lambda r: r.get("path")),
+               ("pads joined", lambda r: r.get("pads_joined")), ("highest rung", lambda r: r.get("top_rung")),
+               ("rung steps up", lambda r: None if r.get("rung_steps_up") is None else min(r["rung_steps_up"], 3)),
+               ("length", lambda r: bucket((r.get("length_s") or 0) / 60, [5, 15, 30, 60], " min")),
+               ("hub load", lambda r: bucket(r.get("hub_load1_p50"), [2, 4, 6])),
+               ("hub heat", lambda r: bucket(r.get("hub_temp_max_c"), [60, 70, 80], " C")),
+               ("onn thermal", lambda r: r.get("onn_thermal_max")),
+               ("link rssi", lambda r: bucket(r.get("link_rssi_p50"), [-75, -67, -60], " dBm")),
+               ("hub on time", lambda r: r.get("hub_on_time"))]
+    out("| factor | group | n | bad | bad share | too few to tell? |")
+    out("|---|---|---|---|---|---|")
+    for name, f in factors:
+        g = {}
+        for r in rows:
+            g.setdefault(f(r), []).append(r)
+        for k in sorted(g, key=lambda x: (x is None, str(x))):
+            n, b = len(g[k]), sum(1 for r in g[k] if is_bad(r))
+            out("| %s | %s | %d | %d | %s | %s |" % (name, k, n, b, "%.0f%%" % (100.0 * b / n), "yes (n<10)" if n < 10 else ""))
+    # worst ten
+    out("\n### The worst ten play sessions of 5 minutes or more (by late frames a minute; %d of the overall worst ten are under 5 min)"
+        % sum(1 for r in sorted(rows, key=lambda r: -(r.get("stale_per_min") or 0))[:10] if (r.get("length_s") or 0) < 300))
+    out("| session | min | pads | path | top rung | late/min | starved | rtt p50/p95 | loss after FEC/min | pauses | hub sent fps p05 | hub load max | hub C | onn thermal | rssi p50 |")
+    out("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+    for r in sorted([r for r in rows if (r.get("length_s") or 0) >= 300], key=lambda r: -(r.get("stale_per_min") or 0))[:10]:
+        out("| %s | %s | %s | %s | %s | %s | %s | %s/%s | %s | %s | %s | %s | %s | %s | %s |" % (
+            r["id"], round((r.get("length_s") or 0) / 60), r.get("pads_joined"), r.get("path"), r.get("top_rung"),
+            r.get("stale_per_min"), r.get("starved_share"), r.get("rtt_p50_ms"), r.get("rtt_p95_ms"),
+            r.get("loss_post_fec_per_min"), json.dumps(r.get("pauses"), sort_keys=True) if r.get("pauses") else r.get("pauses"),
+            r.get("hub_sent_fps_p05"), r.get("hub_load1_max"), r.get("hub_temp_max_c"), r.get("onn_thermal_max"), r.get("link_rssi_p50")))
+    # was the hub on time
+    on = [r for r in rows if r.get("hub_on_time") is True]
+    late = [r for r in rows if r.get("hub_on_time") is False]
+    unk = [r for r in rows if r.get("hub_on_time") is None]
+    out("\n### Was the hub on time (sent >= 58 frames in 95 % of its 1-s rows, native_frame_sizes.jsonl frames)")
+    out("on time %d, late %d, not recorded %d; of the %d bad sessions: on time %d, late %d, not recorded %d"
+        % (len(on), len(late), len(unk), len(bad), sum(1 for r in bad if r.get("hub_on_time") is True),
+           sum(1 for r in bad if r.get("hub_on_time") is False), sum(1 for r in bad if r.get("hub_on_time") is None)))
+    out("\n### Whose lateness: %s" % BLAME_RULE)
+    out("| whose | bad sessions | of them 5 min or more |")
+    out("|---|---|---|")
+    for k in ("the hub", "the link", "the onn", "not known"):
+        bs = [r for r in bad if blame(r) == k]
+        out("| %s | %d | %d |" % (k, len(bs), sum(1 for r in bs if (r.get("length_s") or 0) >= 300)))
+    # sessions the rule cannot classify (before 2026-11-03): not in any statistic above
+    nk = [r for r in allrows if r.get("played") == "not known" and (r.get("length_s") or 0) >= 300]
+    table(nk, week_of, ["stale_per_min", "queue_max", "loss_post_fec_per_min"],
+          "NOT PLAY STATISTICS: streams of 5 min or more before 2026-11-03 (pads not recorded), by week", out)
+
+
+def minutes(paths, a, b, out=print):
+    hb = load_stream(paths, "native_stream_heartbeat.log", "received_at_utc", ex_heartbeat, a - 60)
+    hs = load_stream(paths, "host_resource_samples.jsonl", "at_utc", ex_host, a - 60)
+    fr = load_stream(paths, "native_frame_sizes.jsonl", "at_utc", ex_frames, a - 60)
+    rec = load_stream(paths, "native_stream_recovery.log", "at_utc", ex_recovery, a - 60)
+    gaps = load_stream(paths, "native_stream_ctrl_gaps.log", "start_utc", ex_gap, a - 60)
+    sh = load_stream(paths, "adaptive_bitrate_shadow.jsonl", "at_utc", ex_shadow, a - 60)
+    out("| minute | onn fps | max out age ms | pads joined | pad updates | lost | onn thermal | rssi | hub fps min | hub load | hub C | silences | events |")
+    out("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+    t = a - a % 60
+    while t < b:
+        h = window(hb, t, t + 59.999)
+        f = [r["frames"] for _, r in window(fr, t, t + 59.999) if r.get("frames") is not None]
+        s = window(hs, t, t + 59.999)
+        g = window(gaps, t, t + 59.999)
+        ev = ["%s %s%s" % (iso(tt)[11:19], r["event"], ":" + str(r.get("reason") or r.get("trigger") or r.get("why") or r.get("via") or "")
+              if (r.get("reason") or r.get("trigger") or r.get("why") or r.get("via")) else "") for tt, r in window(rec, t, t + 59.999)
+              if r["event"] not in ("remote_config",)]
+        ev += ["%s ladder %s %s" % (iso(tt)[11:19], r.get("event"), r.get("level")) for tt, r in window(sh, t, t + 59.999)
+               if r.get("acted")]
+        fps, dr, de = None, 0, 0.0
+        for (_, p0), (_, p1) in zip(h, h[1:]):   # pairwise, skipping a counter reset (a decoder rebuild)
+            if None in (p0.get("rendered"), p1.get("rendered"), p0.get("elapsed"), p1.get("elapsed")):
+                continue
+            if p1["rendered"] >= p0["rendered"] and p1["elapsed"] > p0["elapsed"]:
+                dr += p1["rendered"] - p0["rendered"]
+                de += (p1["elapsed"] - p0["elapsed"]) / 1000.0
+        if de > 0:
+            fps = rnd(dr / de, 1)
+        upd = [r["upd"] for _, r in h if r.get("upd") is not None]
+        lost = [r["lost"] for _, r in h if r.get("lost") is not None]
+        out("| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
+            iso(t)[11:16], fps, max([r["age"] for _, r in h if r.get("age") is not None], default=None),
+            max([r["joined"] for _, r in h if r.get("joined") is not None], default=None),
+            (upd[-1] - upd[0]) if len(upd) >= 2 else None, (lost[-1] - lost[0]) if len(lost) >= 2 else None,
+            max([r["thermal"] for _, r in h if r.get("thermal") is not None], default=None),
+            med([r["rssi"] for _, r in h]), min(f) if f else None, med([r["load1"] for _, r in s]),
+            max([r["temp"] for _, r in s if r.get("temp") is not None], default=None),
+            len(g), "; ".join(ev) or ""))
+        t += 60
+
+
+# --------------------------------------------------------------------------------------------------------- cli
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("cmd", choices=["ingest", "report", "minutes", "review", "catchup", "after-session"])
+    ap.add_argument("args", nargs="*")
+    ap.add_argument("--table")
+    ap.add_argument("--diag")
+    ap.add_argument("--repo", default=REPO)
+    ap.add_argument("--session")
+    ap.add_argument("--settle-min", type=float, default=10.0)
+    a = ap.parse_args(argv)
+    paths = Paths(repo=a.repo, diag=a.diag, table=a.table, extras=None if a.repo == REPO else [])
+    if a.cmd == "ingest":
+        ingest(paths, settle_min=a.settle_min)
+    elif a.cmd == "report":
+        report(paths)
+    elif a.cmd == "minutes":
+        t0 = ts(a.args[0])
+        t1 = ts(a.args[1]) if len(a.args) > 1 else t0 + 3600
+        minutes(paths, t0, t1)
+    elif a.cmd == "review":
+        review(paths, a.session)
+    elif a.cmd == "catchup":
+        catchup(paths, settle_min=a.settle_min)
+    elif a.cmd == "after-session":
+        after_session(paths, settle_min=a.settle_min)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

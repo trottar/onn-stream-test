@@ -1,0 +1,10 @@
+[Unit]
+Description=PrivyHub session review catch-up, daily at 16:37Z (outside 03:45-05:30Z: the nightly window and the 45 minutes before it)
+
+[Timer]
+OnCalendar=*-*-* 16:37:00 UTC
+Persistent=true
+RandomizedDelaySec=0
+
+[Install]
+WantedBy=timers.target
