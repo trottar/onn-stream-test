@@ -136,8 +136,8 @@ BARS = {
     "switches_read_min": (4, "B162: four planned (a practice in and out, the go, the end); B197: the planned count's bar"),
     "real_switches_read": (["the go", "the end"], "B197: the real match's two switches read for S; a practice's may be "
                                                   "listed (the user readied sooner than 4 s after it)"),
-    "flag_lines_task": (20, "PP-H4: twenty lines with the two flags"),
-    "flag_lines_found": (18, "the eighteen adopted lines"),
+    "flag_lines_task": (21, "PP-H4: twenty-one lines with the two flags"),
+    "flag_lines_found": (19, "the nineteen adopted lines"),
     "rigid_min": (0.0995, "B211 (2026-11-24, set before T92 was looked at): half the smaller rigidity of T90 0.5693 "
                           "and T91 0.1990 on the new path (1 - the farthest pair of one symbol's real glyphs / the "
                           "nearest pair of two symbols'); the learner's SAFETY 0.5"),

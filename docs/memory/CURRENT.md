@@ -51,6 +51,7 @@ E2 MEASURED, E3 / E4 CLOSED). The adopted environ is **EIGHTEEN lines**. APK **`
 | 16 | `PRIVYHUB_PS2=1` | `ps2.conf` | G-A14 (`HOME_6_…_2026-11-08`) |
 | 17 | `PRIVYHUB_N64=1` | `n64.conf` | G-A15 (`HOME_7_…_2026-11-08`) |
 | 18 | `PRIVYHUB_GAMECUBE=1` | `gamecube.conf` | G-A16 (`HOME_9_GC_2026-11-09`) |
+| 19 | `PRIVYHUB_STEP_HOLD_STARVED=1` | `step-hold.conf` | B233, the user's "Yes let's put on" (`ADOPT_STEP_HOLD_2026-11-29`) |
 
 Records under `evidence/`. Line 10 implies the input hold, B6, B8, the `state` path, the stall signal and resume (B33
 live inside it); line 13 acts only on a remote-class session (floor start and climb, remote ladder, 7000 cap, WAN
