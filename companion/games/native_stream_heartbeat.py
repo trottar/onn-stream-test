@@ -110,6 +110,15 @@ _VERSION_RE = re.compile(r"^(?:[0-9a-f]{7,40}(?:\+dirty)?|unknown)$")
 _IDENTITY_VALUES = {"device_class": ("tv", "handheld"), "screen": ("tv", "handheld")}
 
 
+# B247: the display's active mode, "<width>x<height>@<refresh hz>" (an older app sends none: no key, as today)
+_DISPLAY_RE = re.compile(r"^\d{3,5}x\d{3,5}@\d{1,3}(?:\.\d{1,3})?$")
+
+
+def display_values(get) -> dict[str, str]:
+    value = (get("display_mode") or "").strip()
+    return {"display_mode": value} if _DISPLAY_RE.match(value) else {}
+
+
 def identity_values(get) -> dict[str, str]:
     """B238: the identity fields present and well formed; `get(name)` is the query's value or ""."""
     out: dict[str, str] = {}
@@ -232,6 +241,10 @@ def append_native_stream_heartbeat(
     for field in IDENTITY_FIELDS:
         if field in values:
             record[field] = values[field]
+
+    # B247: the display's active mode (an older app sends none: no key)
+    if "display_mode" in values:
+        record["display_mode"] = values["display_mode"]
 
     # B243: the frames shown in the window (only with the flag: shown_pace_values gives nothing without it)
     for field in ("shown_hist", "shown_missed"):

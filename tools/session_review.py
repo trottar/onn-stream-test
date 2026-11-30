@@ -178,7 +178,8 @@ def ex_heartbeat(r):
             "rendered": r.get("rendered_frames"), "elapsed": r.get("elapsed_ms"), "age": r.get("last_output_age_ms"),
             "au": r.get("audio_underruns"), "lost": r.get("lost_packets"), "fecrec": r.get("fec_recovered_packets"),
             # B238: the app's own device fields (absent from older builds and older hubs: None)
-            "device_class": r.get("device_class"), "screen": r.get("screen"), "app_version": r.get("app_version")}
+            "device_class": r.get("device_class"), "screen": r.get("screen"), "app_version": r.get("app_version"),
+            "display_mode": r.get("display_mode")}   # B247
 
 
 def ex_host(r):
@@ -208,6 +209,48 @@ def ex_recovery(r):
         if k in r and isinstance(r[k], (str, int, float, type(None))):
             out[k] = r[k]
     return out
+
+
+def ex_onn(r):
+    """B246: a 15-s onn sample (PRIVYHUB_ONN_SAMPLER=1). Other apps by kind only: names never reach the table."""
+    if r.get("schema") != "privyhub_onn_sample_v1":
+        return None
+    return {"_k": None, "error": bool(r.get("error")), "app_cpu": r.get("app_cpu_pct"), "other_cpu": r.get("other_cpu_pct"),
+            "mem_kb": r.get("mem_available_kb"), "kills": r.get("lmk_kills"), "net": r.get("net_bytes_per_s"),
+            "other_net": r.get("other_net_bytes_per_s"), "interval": r.get("interval_s"), "thermal": r.get("thermal_status"),
+            "udp_drops": r.get("app_udp_drops"),
+            "top": [(t.get("kind"), t.get("cpu_pct")) for t in (r.get("other_top") or []) if isinstance(t, dict)]}
+
+
+def onn_fields(on):
+    """B246: the onn's own load over the session; every field None without sampler rows."""
+    rows = [r for _, r in on]
+    ok = [r for r in rows if not r["error"]]
+    other = [r["other_cpu"] for r in ok if r.get("other_cpu") is not None]
+    kinds = {}
+    for r in ok:
+        for k, v in r["top"]:
+            if k and isinstance(v, (int, float)):
+                kinds[k] = kinds.get(k, 0.0) + v
+    n = len([r for r in ok if r.get("other_cpu") is not None]) or 1
+    on_net = [r for r in ok if r.get("other_net") is not None and r.get("interval")]
+    return {
+        "onn_sample_rows": len(rows) if rows else None,
+        "onn_sample_errors": sum(1 for r in rows if r["error"]) if rows else None,
+        "onn_app_cpu_p50": med([r["app_cpu"] for r in ok]),
+        "onn_other_cpu_p50": med(other), "onn_other_cpu_p90": pct(other, 0.9),
+        "onn_mem_available_min_mb": (min(r["mem_kb"] for r in ok if r.get("mem_kb") is not None) // 1024
+                                     if any(r.get("mem_kb") is not None for r in ok) else None),
+        "onn_lmk_kills": sum(r["kills"] for r in ok if r.get("kills") is not None) if any(r.get("kills") is not None for r in ok) else None,
+        "onn_other_net_mb": rnd(sum(r["other_net"] * r["interval"] for r in on_net) / 1e6, 2) if on_net else None,
+        "onn_other_net_max_kbps": rnd(max(r["other_net"] for r in on_net) * 8 / 1000, 1) if on_net else None,
+        "onn_net_max_kbps": rnd(max(r["net"] for r in ok if r.get("net") is not None) * 8 / 1000, 1)
+        if any(r.get("net") is not None for r in ok) else None,
+        "onn_app_udp_drops": sum(r["udp_drops"] for r in ok if r.get("udp_drops") is not None)
+        if any(r.get("udp_drops") is not None for r in ok) else None,     # B248: packets the app's socket could not take
+        "onn_thermal_max_sampled": max((r["thermal"] for r in ok if r.get("thermal") is not None), default=None),
+        "onn_top_other_kinds": [[k, rnd(v / n, 1)] for k, v in sorted(kinds.items(), key=lambda kv: -kv[1])[:3]] if kinds else None,
+    }
 
 
 def ex_gap(r):
@@ -343,7 +386,7 @@ def rung_times(start, end, start_rung, history):
     return {str(k): round(v) for k, v in sorted(at.items())}, steps
 
 
-PRESS_STAGES = ("send_wait", "uplink", "hub_apply", "apply_to_capture", "capture_to_forward", "apply_to_forward",
+PRESS_STAGES = ("send_wait", "dispatch", "loop_wait", "uplink", "hub_apply", "apply_to_capture", "capture_to_forward", "apply_to_forward",
                 "downlink", "rx_to_shown", "offset")
 
 
@@ -401,7 +444,27 @@ def shown_fields(rep, fr, mins):
     }
 
 
-def build_row(start, end, rep, host, keeper, wan, glog, hb, hs, fr, rec, gaps):
+DISPLAY_RE = re.compile(r"^(\d+)x(\d+)@([\d.]+)$")
+
+
+def display_fields(rep, hb):
+    """B247: the display's active mode -- the report's `display_mode`, else the heartbeat rows'; empty when neither."""
+    dm = rep.get("display_mode") if isinstance(rep.get("display_mode"), dict) else None
+    modes = [r["display_mode"] for _, r in hb if isinstance(r.get("display_mode"), str)]
+    if dm:
+        return {"display_width": dm.get("width"), "display_height": dm.get("height"), "display_refresh_hz": dm.get("refresh_hz"),
+                "display_changed": dm.get("changed"), "display_modes_seen": dm.get("modes_seen"), "display_from": "report"}
+    if modes:
+        m = DISPLAY_RE.match(modes[-1])
+        seen = list(dict.fromkeys(modes))
+        return {"display_width": int(m.group(1)) if m else None, "display_height": int(m.group(2)) if m else None,
+                "display_refresh_hz": float(m.group(3)) if m else None, "display_changed": len(seen) > 1,
+                "display_modes_seen": seen[:16], "display_from": "heartbeat"}
+    return {"display_width": None, "display_height": None, "display_refresh_hz": None, "display_changed": None,
+            "display_modes_seen": None, "display_from": None}
+
+
+def build_row(start, end, rep, host, keeper, wan, glog, hb, hs, fr, rec, gaps, on=()):
     length = end - start
     mins = length / 60.0 if length > 0 else None
     dec = rep.get("decoder") or {}
@@ -524,6 +587,10 @@ def build_row(start, end, rep, host, keeper, wan, glog, hb, hs, fr, rec, gaps):
         **press_fields(rep.get("press_timing")),
         # B243: what the eye sees, when measured (empty otherwise)
         **shown_fields(rep, fr, mins),
+        # B247: the display's active mode (empty from older apps)
+        **display_fields(rep, hb),
+        # B246: the onn's own load (PRIVYHUB_ONN_SAMPLER=1; empty otherwise)
+        **onn_fields(on),
         "sources": {"client_report": True, "keeper_row": bool(keeper), "wan_row": bool(wan), "game_log": bool(glog),
                     "heartbeat_rows": len(hb), "host_samples": len(hs), "frame_rows": len(fr), "recovery_rows": len(rec),
                     "ctrl_gap_rows": len(gaps)},
@@ -631,6 +698,7 @@ def ingest(paths, settle_min=10.0, now=None, out=print):
         fr = load_stream(paths, "native_frame_sizes.jsonl", "at_utc", ex_frames, since)
         rec = load_stream(paths, "native_stream_recovery.log", "at_utc", ex_recovery, since)
         gaps = load_stream(paths, "native_stream_ctrl_gaps.log", "start_utc", ex_gap, since)
+        onn = load_stream(paths, "onn_samples.jsonl", "at_utc", ex_onn, since)      # B246
         starts = sorted(x[0] for x in cand)
         used_wan = {ts(r.get("wan_closed_utc")) for r in read_table(paths.table) if r.get("wan_closed_utc")}
         used_wan = {round(x, 3) for x in used_wan if x}
@@ -641,7 +709,8 @@ def ingest(paths, settle_min=10.0, now=None, out=print):
             if w:
                 used_wan.add(round(w["closed_unix_s"], 3))
             row = build_row(start, end, rep, host, k, w, g, window(hb, start, end + 1), window(hs, start, end),
-                            window(fr, start, end), window(rec, start - 1, end + 2), window(gaps, start, end))
+                            window(fr, start, end), window(rec, start - 1, end + 2), window(gaps, start, end),
+                            window(onn, start, end))
             if "video" not in rep:
                 row["sources"]["client_report"] = False
                 row["played_why"] += " (no client end-of-session report: heartbeat rows only)"
@@ -831,7 +900,8 @@ RAW_SOURCES = (("heartbeat", "native_stream_heartbeat.log", "received_at_utc", "
                ("frames", "native_frame_sizes.jsonl", "at_utc", None),
                ("host", "host_resource_samples.jsonl", "at_utc", None),
                ("recovery", "native_stream_recovery.log", "at_utc", "event"),
-               ("ladder", "adaptive_bitrate_shadow.jsonl", "at_utc", "event"))
+               ("ladder", "adaptive_bitrate_shadow.jsonl", "at_utc", "event"),
+               ("onn", "onn_samples.jsonl", "at_utc", None))     # B246 (only with the sampler; absent: no rows)
 # Keys never copied: pad ids, game paths, device names, anything that could name a place or a thing.
 RAW_DROP_KEYS = {"pad", "pads", "state_file", "keys", "devices", "device_args", "title", "serial", "mac", "ssid",
                  "address", "ip", "endpoint", "capture_description", "label_text"}

@@ -45,6 +45,14 @@ PARTY_BANNER_FILTER = (
 CAPTURE_POINTER_ENV = "PRIVYHUB_CAPTURE_POINTER"
 
 
+def _async_depth_args() -> list[str]:
+    """B249: ["-async_depth", N] for PRIVYHUB_ENC_ASYNC_DEPTH=N (1-64); anything else = [] (today)."""
+    raw = (os.environ.get("PRIVYHUB_ENC_ASYNC_DEPTH") or "").strip()
+    if raw.isdigit() and 1 <= int(raw) <= 64:
+        return ["-async_depth", str(int(raw))]
+    return []
+
+
 def _capture_pointer_args() -> list[str]:
     """B70: `-draw_mouse 0` unless PRIVYHUB_CAPTURE_POINTER=1 (then nothing: the command byte for byte today's)."""
     if (os.environ.get(CAPTURE_POINTER_ENV) or "").strip() == "1":
@@ -1559,6 +1567,11 @@ class NativeStreamManager:
                 "-max_frame_size",
                 str(max_frame_size_bytes),
             ]
+
+        # B249: PRIVYHUB_ENC_ASYNC_DEPTH=<1..64> sets h264_vaapi's -async_depth (ffmpeg's default 2 keeps up to one
+        # more frame in the encoder before one comes out: up to a frame's time in capture_to_forward). Absent, empty
+        # or out of range = today: no argument, the command byte for byte as before.
+        command += _async_depth_args()
 
         command += [
             "-g",

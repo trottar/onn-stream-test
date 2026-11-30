@@ -746,6 +746,8 @@ open class NativeStreamActivity :
             ThermalSampler(this).also {
                 it.start(sessionStartedAtNs)
             }
+        // B247: the display's active mode at the stream's start
+        noteDisplayMode()
         lastClientHealthPostAtNs =
             0L
         clientHealthSequence =
@@ -797,6 +799,8 @@ open class NativeStreamActivity :
                 playerPrompt?.let { p -> it.playerPrompt = p }
                 // B234: the press stamp (null = today)
                 pressTiming?.let { pt -> it.pressTiming = pt }
+                // B249: send on the input event itself (false = today)
+                it.sendOnEvent = SendOnEvent.fromSystem()
                 it.start()
             }
         // B7: the stall signal on the controller socket (null = today)
@@ -2542,6 +2546,10 @@ open class NativeStreamActivity :
             root.put("restart_fast_gate_last_reset", r.gateLastReset)
         }
 
+        // B247: the display's active mode, and whether it changed in the session
+        noteDisplayMode()
+        displayModeLog.report()?.let { root.put("display_mode", it) }
+
         // B243: the time between frames shown (null = today: no key)
         shownPace?.let { sp -> root.put("shown_pace", sp.report()) }
 
@@ -2827,6 +2835,18 @@ open class NativeStreamActivity :
     }
 
     // B10: the loss guard, only with debug.privyhub.loss_guard=<1|count> (null = today).
+    // B247: the display's active mode (width, height, refresh rate) over the session; a failed read notes nothing
+    private val displayModeLog = DisplayModeLog()
+
+    @Suppress("DEPRECATION")
+    private fun noteDisplayMode() {
+        try {
+            val m = windowManager.defaultDisplay?.mode ?: return
+            displayModeLog.note(m.physicalWidth, m.physicalHeight, m.refreshRate)
+        } catch (_: Throwable) {
+        }
+    }
+
     // B244: the default by device class: not set, off on "tv" (no object: as the onn's builds since 10-29), on elsewhere
     private val lossGuardChoice: LossGuardFlag.Choice by lazy { LossGuardFlag.chooseFromSystem(identityDeviceClass) }
     private val lossGuard: LossGuard? by lazy { lossGuardChoice.mode?.let { LossGuard(it) } }
@@ -2988,6 +3008,9 @@ open class NativeStreamActivity :
         val lastOutputAgeMs =
             activeDecoder.lastOutputAgeMs()
 
+        // B247: the display's active mode, read at each heartbeat
+        noteDisplayMode()
+
         heartbeatSequence +=
             1L
 
@@ -3047,6 +3070,8 @@ open class NativeStreamActivity :
                 promptClaimsQuery() + promptJoinedQuery(playerPrompt?.joinedForHeartbeat()) +
                 // B238: which build, which device, which screen (an old hub drops the keys)
                 BuildIdentity.heartbeatQuery(BuildIdentity.appVersion, identityDeviceClass, gameScreen) +
+                // B247: the display's active mode now
+                displayModeLog.heartbeatQuery() +
                 // B243: the frames shown in this window (null = today: nothing)
                 (shownPace?.heartbeatQuery() ?: "") +
                 // D-BASE-T1: the onn's own thermal state travels with the

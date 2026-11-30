@@ -66,11 +66,13 @@ class PressTiming(private val clockUs: () -> Long = { System.nanoTime() / 1000L 
         }
     }
 
-    private data class Press(val evUs: Long, val press: Boolean, var sendUs: Long = 0L)
+    // B249: handlerUs = when the app's handler saw the newest event (send_wait = dispatch + loop_wait)
+    private data class Press(val evUs: Long, val press: Boolean, var sendUs: Long = 0L, val handlerUs: Long = 0L)
 
     private val lock = Any()
     private var seq = 0
     private var pendingEventUs = 0L
+    private var pendingHandlerUs = 0L
     private var pendingPress = false
     private var pending = false
     private var lastStampFlags = 0
@@ -85,7 +87,7 @@ class PressTiming(private val clockUs: () -> Long = { System.nanoTime() / 1000L 
 
     private val pressToShown = ArrayList<Long>()
     private val stages = LinkedHashMap<String, ArrayList<Long>>().apply {
-        for (k in listOf("send_wait", "uplink", "hub_apply", "apply_to_capture", "capture_to_forward", "apply_to_forward",
+        for (k in listOf("send_wait", "dispatch", "loop_wait", "uplink", "hub_apply", "apply_to_capture", "capture_to_forward", "apply_to_forward",
                          "downlink", "rx_to_shown", "offset")) put(k, ArrayList())
     }
     private var tagsSeen = 0L
@@ -95,6 +97,7 @@ class PressTiming(private val clockUs: () -> Long = { System.nanoTime() / 1000L 
     /** An input event (the handlers' lock); `press` = a button or d-pad newly down. */
     fun noteEvent(eventTimeMs: Long, press: Boolean) {
         synchronized(lock) {
+            if (eventTimeMs * 1000L >= pendingEventUs) pendingHandlerUs = clockUs()   // B249: the newest event's handler time
             pendingEventUs = maxOf(pendingEventUs, eventTimeMs * 1000L)
             pendingPress = pendingPress || press
             pending = true
@@ -106,7 +109,7 @@ class PressTiming(private val clockUs: () -> Long = { System.nanoTime() / 1000L 
         synchronized(lock) {
             if (pending) {
                 seq = (seq + 1) and SEQ_MASK
-                presses[seq] = Press(pendingEventUs, pendingPress, clockUs())
+                presses[seq] = Press(pendingEventUs, pendingPress, clockUs(), pendingHandlerUs)
                 while (presses.size > CAP) presses.remove(presses.keys.first())
                 lastStampFlags = STAMP_BIT or seq
                 lastStampTimeUs = pendingEventUs
@@ -174,6 +177,12 @@ class PressTiming(private val clockUs: () -> Long = { System.nanoTime() / 1000L 
         val off = (b - a) / 2
         add(stages.getValue("offset"), off)
         add(stages.getValue("send_wait"), p.sendUs - p.evUs)
+        // B249: send_wait's two parts -- the event's own time to the handler (Android's input dispatch, and a
+        // d-pad's motion batched to the next frame), and the handler to the send loop's next turn
+        if (p.handlerUs > 0L) {
+            add(stages.getValue("dispatch"), p.handlerUs - p.evUs)
+            add(stages.getValue("loop_wait"), p.sendUs - p.handlerUs)
+        }
         add(stages.getValue("uplink"), tag.recvUs + off - p.sendUs)
         if (tag.applyUs > 0) add(stages.getValue("hub_apply"), tag.applyUs - tag.recvUs)
         if (tag.flags and CAPTURE_KNOWN != 0 && tag.applyUs > 0) {

@@ -39,7 +39,8 @@ from typing import Any, Callable, Iterable
 REPO = Path(__file__).resolve().parents[1]
 GAMES_TAILS = ["adaptive_bitrate_shadow.jsonl", "native_stream_heartbeat.log", "native_stream_recovery.log",
                "native_stream_ctrl_gaps.log", "native_frame_sizes.jsonl", "host_resource_samples.jsonl",
-               "native_pulseaudio.log", "native_video_alpha.log"]
+               "native_pulseaudio.log", "native_video_alpha.log",
+               "onn_samples.jsonl", "onn_quiet.jsonl"]   # B246: present only with PRIVYHUB_ONN_SAMPLER / _QUIET
 TOP_TAILS = ["wan_sessions.jsonl", "session_audit.jsonl", "impairment.jsonl"]
 NEWDIRS = ["decoder_sessions", "audio_timing"]
 # B50: a PS2 session's game log (`<date>-<time>-ps2.log`, no id or title by B49's design) is a game log too

@@ -39,6 +39,7 @@ object BuildIdentity {
         "debug.privyhub.press_timing",
         "debug.privyhub.ps2_patches",
         "debug.privyhub.restart_guard",
+        "debug.privyhub.send_on_event",
         "debug.privyhub.shown_pace",
         "debug.privyhub.stall_signal",
         "debug.privyhub.start_gate_rearm",

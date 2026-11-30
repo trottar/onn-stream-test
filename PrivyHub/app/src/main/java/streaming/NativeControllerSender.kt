@@ -98,6 +98,18 @@ class NativeControllerSender(
     @Volatile
     var pressTiming: PressTiming? = null
 
+    // B249: debug.privyhub.send_on_event=1 (via the activity): a new input wakes the send loop at once instead of
+    // waiting out its 8 ms sleep (the loop stays the keep-alive). false = today: Thread.sleep(8), nothing woken.
+    @Volatile
+    var sendOnEvent: Boolean = false
+
+    @Volatile
+    private var sendThread: Thread? = null
+
+    private fun wakeSender() {
+        if (sendOnEvent) sendThread?.let { java.util.concurrent.locks.LockSupport.unpark(it) }
+    }
+
     // B34: stable slots, gamepads only (debug.privyhub.pad_slots=stable via the activity; null = today)
     @Volatile
     var padSlots: PadSlots? = null
@@ -259,6 +271,7 @@ class NativeControllerSender(
 
             // B234: the newest input event (null = today)
             pressTiming?.noteEvent(event.eventTime, event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0)
+            wakeSender()   // B249 (false = today: nothing)
         }
 
         return true
@@ -457,6 +470,7 @@ class NativeControllerSender(
 
             // B234: the newest input event; a d-pad newly down is a press (null = today)
             pressTiming?.noteEvent(event.eventTime, (state.buttons and buttonsBefore.inv()) != 0)
+            wakeSender()   // B249 (false = today: nothing)
         }
 
         motionEvents.incrementAndGet()
@@ -641,6 +655,7 @@ class NativeControllerSender(
 
             // B234: the hub's frame tags arrive on this socket (null = today: nothing reads it)
             pressTiming?.let { pt -> startTagReader(socket, pt) }
+            sendThread = Thread.currentThread()   // B249: the thread a new input wakes (only with sendOnEvent)
 
             while (running) {
                 val snapshots =
@@ -737,11 +752,17 @@ class NativeControllerSender(
                     try { socket.send(DatagramPacket(d, d.size)) } catch (_: Exception) { sendErrors.incrementAndGet() }
                 }
 
-                try {
-                    Thread.sleep(8)
-                } catch (_: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                    break
+                if (sendOnEvent) {
+                    // B249: up to 8 ms, or until a new input wakes it (the loop stays the keep-alive)
+                    java.util.concurrent.locks.LockSupport.parkNanos(8_000_000L)
+                    if (Thread.currentThread().isInterrupted) break
+                } else {
+                    try {
+                        Thread.sleep(8)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        break
+                    }
                 }
             }
         } finally {
@@ -810,6 +831,7 @@ class NativeControllerSender(
             if (changed) {
                 pressTiming?.noteEvent(if (eventTimeMs >= 0L) eventTimeMs else System.nanoTime() / 1_000_000L,
                                        (buttons and buttonsBefore.inv()) != 0)
+                wakeSender()   // B249 (false = today: nothing)
             }
         }
         return true

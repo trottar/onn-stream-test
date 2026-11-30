@@ -57,6 +57,13 @@ _remote_umbrella = None
 if (os.environ.get("PRIVYHUB_REMOTE") or "").strip() == "1":
     import remote_umbrella as _remote_umbrella
 
+# B246: the onn's background load -- the sampler (PRIVYHUB_ONN_SAMPLER=1) and the quiet stop at a session's start
+# (PRIVYHUB_ONN_QUIET=1). Both absent = today: nothing imported, nothing run.
+_onn_background = None
+_onn_quiet = (os.environ.get("PRIVYHUB_ONN_QUIET") or "").strip() == "1"
+if (os.environ.get("PRIVYHUB_ONN_SAMPLER") or "").strip() == "1" or _onn_quiet:
+    import onn_background as _onn_background
+
 # B3: the client's Wi-Fi link fields in the heartbeat, only with PRIVYHUB_LINK_REPORT=1. Absent = today.
 _LINK_FIELDS = None
 if (os.environ.get("PRIVYHUB_LINK_REPORT") or "").strip() == "1":
@@ -4085,8 +4092,16 @@ class GamesPlugin:
             from games.native_stream_heartbeat import identity_values as _identity_values
             values.update(_identity_values(lambda k: self._first(query, k) if k in query else ""))
             # B243: the frames shown in the window (PRIVYHUB_SHOWN_PACE=1 only; absent = today: nothing)
+            # B247: the display's active mode (an older app sends none: no key)
+            from games.native_stream_heartbeat import display_values as _display_values
+            values.update(_display_values(lambda k: self._first(query, k) if k in query else ""))
             from games.native_stream_heartbeat import shown_pace_values as _shown_pace_values
             values.update(_shown_pace_values(lambda k: self._first(query, k) if k in query else ""))
+            # B246: the onn sampler sees the heartbeat (two assignments; its own thread does the adb reads)
+            if _onn_background is not None and (os.environ.get("PRIVYHUB_ONN_SAMPLER") or "").strip() == "1":
+                if getattr(self, "_onn_sampler", None) is None:
+                    self._onn_sampler = _onn_background.Sampler(self.PROJECT_ROOT / "logs" / "games" / "onn_samples.jsonl")
+                self._onn_sampler.note_heartbeat(values)
             # B49: every heartbeat row of a PS2 session says so (absent: never set)
             if _ps2_session is not None and _ps2_session.active(self._emulator):
                 values["ps2_mode"] = True
@@ -4196,6 +4211,10 @@ class GamesPlugin:
             game_status = self._emulator.status()
             if not game_status.get("active", False):
                 raise RuntimeError("Launch a game before starting Native Video Alpha.")
+            # B246: the quiet stop on the onn (PRIVYHUB_ONN_QUIET=1 and a non-empty local list; its own thread)
+            if _onn_background is not None and _onn_quiet:
+                _onn_background.quiet_in_background(self.PROJECT_ROOT / "data" / "onn_quiet_packages.txt",
+                                                    self.PROJECT_ROOT / "logs" / "games" / "onn_quiet.jsonl")
             port = self._parse_int(self._first(query, "port"), NativeStreamManager.DEFAULT_PORT)
             # D-BASE-R3: a client re-entering the stream during a recovery is
             # expected, not an error. The game is already paused in that
