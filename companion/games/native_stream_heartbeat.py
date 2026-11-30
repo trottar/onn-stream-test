@@ -154,6 +154,18 @@ def shown_pace_values(get) -> dict[str, Any]:
     missed = (get("shown_missed") or "").strip()
     if missed.isdigit() and len(missed) <= 9:
         out["shown_missed"] = int(missed)
+    # B262: frames arriving (first and last packet) in the same edges, and the gaps over 25 ms of all three (an
+    # older app sends none: no key)
+    for name in ("arr_first_hist", "arr_last_hist"):
+        h = (get(name) or "").strip()
+        if h:
+            parts = h.split(",")
+            if len(parts) == 5 and all(p.isdigit() and len(p) <= 9 for p in parts):
+                out[name] = [int(p) for p in parts]
+    for name in ("shown_over25", "arr_first_over25", "arr_last_over25"):
+        v = (get(name) or "").strip()
+        if v.isdigit() and len(v) <= 9:
+            out[name] = int(v)
     return out
 
 
@@ -247,7 +259,9 @@ def append_native_stream_heartbeat(
         record["display_mode"] = values["display_mode"]
 
     # B243: the frames shown in the window (only with the flag: shown_pace_values gives nothing without it)
-    for field in ("shown_hist", "shown_missed"):
+    # B262: and the frames arriving (first and last packet), and the gaps over 25 ms (same rule)
+    for field in ("shown_hist", "shown_missed", "shown_over25", "arr_first_hist", "arr_first_over25", "arr_last_hist",
+                  "arr_last_over25"):
         if field in values:
             record[field] = values[field]
 

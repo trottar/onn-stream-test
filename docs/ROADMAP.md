@@ -2389,6 +2389,24 @@ checkpoint's record is `docs/memory/evidence/G9_CHECKPOINT_2026-11-07.md`. Recor
     - B46, the chooser at every start / unpause (`evidence/B46_PLAYER_CHOOSER_2026-11-07.md`);
     - B47, the movie retry on by default and the two cosmetics (`evidence/B47_VOD_RETRY_DEFAULT_ON_2026-11-07.md`);
     - APK `cfe0211c…a65f`. A's HOME-4 confirms them (`handoffs/SESSION_B_DONE_2026-11-07O.md`).
+- **The overlay built into the app — moved up by the user (2026-11-30: "maybe we should push up the tailscale built
+  into the app directly ... instead of two separate apps").** One app on both device classes, no second app, no
+  system VPN slot. Designed in `docs/memory/handoffs/APP_OVERLAY_DESIGN.md` (B265; nothing built, nothing installed).
+  **Its place:** after the home-path sitting's verdict (`evidence/ONN_HOME_PATH_2026-11-30.md`), before the
+  coordination server below. The first step is one build behind a property, absent = today, with its own sitting.
+  - **Parked behind it: a coordination server on each hub** (the user, 2026-11-30: "Each user's hub would have their
+    own headscale"; "Park on roadmap, we'll have to see what's practical and necessary"). Each hub would run its own
+    open-source coordination server, so a household is self-contained. The app takes the server's address as a
+    setting (B265), so this needs no app change. Open questions:
+    - How does a phone or the onn away from home reach the hub when the home router opens no port? Through a relay
+      we run, the hosted relays, or one opened port?
+    - Is a hub's own server practical for a household, and is it necessary? Who updates it, and what happens to the
+      paired devices if the hub is replaced?
+    - Under the licences (headscale BSD 3-Clause; the client BSD 3-Clause with a patent grant; wireguard-go MIT), what
+      must the hub and the app show, and is anything else owed?
+    - Whose relays, then? The hosted relays work with a self-hosted server only as their terms allow; a self-hosted
+      relay is "an advanced operation". Do we run one on the hub, or does the hub not need one at home?
+    - Does pairing stay a one-use key minted by the hub (the design's), with nothing asked of the user beyond the TV?
 
 ---
 
@@ -3289,6 +3307,11 @@ start and result; **the PrivyParty probe on the hub**.
 = today; no project-supplied game content, so mini games match what the house has.
 
 **Open (the user's):** which games become mini games.
+
+**Parked, after the current ten PrivyParty games are added (the user, 2026-11-29): the hub comes back on its own after
+a power cut.** First the hub's firmware power-on setting (power restored → on), read and set by the user, then the
+pull-the-plug test: the hub boots unattended, the companion and the keeper come up, and the onn finds it with no hand
+on the hub.
 
 ---
 

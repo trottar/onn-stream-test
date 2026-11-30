@@ -4,6 +4,9 @@ import org.json.JSONObject
 import java.util.ArrayDeque
 
 /**
+ * B261: the default is now by device class ([choose]): one refresh on "tv", off on "handheld"; the property set
+ * still decides. Below, "absent" is B252's own rule, which the property set still follows.
+ *
  * B252: decoded frames released on the display's own beat, behind the system property `debug.privyhub.frame_pace`.
  * Absent (or empty, `0`, or anything but 1-4) = today: no object, the decoder releases each frame the moment it is
  * decoded, nothing reported. `1`-`4` = the buffer's target in display refreshes (`1` the default to try).
@@ -42,6 +45,41 @@ class FramePace<T>(val target: Int, periodNs: Long) {
             } catch (_: Throwable) {
                 null
             }
+
+        // B261: the user's blind choice ("the smoother one", the frame-pace sitting 2026-11-30) made to stick: a
+        // default by device class, as the loss guard's (B244). The property set (anything but empty) decides on
+        // either device exactly as [parse] does: 1-4 the target, `0` or anything else off. Not set: on a "tv" (the
+        // onn) one refresh; on a "handheld", or a device whose class is not known, off (today's) until the tablet
+        // has its own sitting -- no object, the handheld's picture path byte for byte today's.
+        const val DEFAULT_TV_TARGET = 1
+        const val WHY_PROPERTY = "property"
+        const val WHY_TV = "default: tv"
+        const val WHY_HANDHELD = "default: handheld"
+        const val WHY_OTHER = "default: class not known"
+
+        /** B261: the target (null = off) and why. */
+        data class Choice(val target: Int?, val why: String)
+
+        fun choose(value: String?, deviceClass: String?): Choice {
+            if (!value?.trim().isNullOrEmpty()) return Choice(parse(value), WHY_PROPERTY)
+            return when (deviceClass) {
+                BuildIdentity.TV -> Choice(DEFAULT_TV_TARGET, WHY_TV)
+                BuildIdentity.HANDHELD -> Choice(null, WHY_HANDHELD)
+                else -> Choice(null, WHY_OTHER)
+            }
+        }
+
+        /** B261: [choose] on the property read through reflection; a failed read is "not set". */
+        fun chooseFromSystem(deviceClass: String?): Choice =
+            choose(
+                try {
+                    val get = Class.forName("android.os.SystemProperties").getMethod("get", String::class.java)
+                    get.invoke(null, PROPERTY) as? String
+                } catch (_: Throwable) {
+                    null
+                },
+                deviceClass
+            )
 
         private fun pct(v: LongArray, n: Int, q: Double): Long? {
             if (n == 0) return null

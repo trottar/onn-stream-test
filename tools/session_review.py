@@ -196,7 +196,10 @@ def ex_host(r):
 
 def ex_frames(r):
     return {"_k": None, "frames": r.get("frames"), "over": r.get("frames_over_cap"),
-            "small": r.get("small_frames")}       # B243: PRIVYHUB_SHOWN_PACE=1 only (absent: None)
+            "small": r.get("small_frames"),       # B243: PRIVYHUB_SHOWN_PACE=1 only (absent: None)
+            # B262: frames leaving the hub (PRIVYHUB_SHOWN_PACE=1 only; absent: None)
+            "send_hist": r.get("send_gap_hist"), "send_over25": r.get("send_gaps_over_25"),
+            "cap_hist": r.get("cap_to_send_hist")}
 
 
 def ex_recovery(r):
@@ -428,13 +431,66 @@ def device_fields(rep, hb=()):
     return {"device_class": None, "screen": None, "device_from": "not known", "app_version": av}
 
 
+def _hist5(h):
+    return h if isinstance(h, list) and len(h) == 5 and all(isinstance(x, int) for x in h) else None
+
+
+def _over50(h):
+    return rnd((h[3] + h[4]) / sum(h), 4) if h and sum(h) else None
+
+
+def _sum_hists(hs):
+    hs = [h for h in hs if _hist5(h)]
+    return [sum(c) for c in zip(*hs)] if hs else None
+
+
+# B262: where one session's clumps come from, from the share of gaps over 50 ms at each of three places: frames
+# leaving the hub (sent), their last packets reaching the app (air), and frames shown (app). In order: all three
+# under 1 % -> "not clumped"; the hub's share at least half the air's (and 0.5 % or more) -> "sent"; the air's at
+# least half the shown's -> "air"; else "app". Any of the three missing -> None.
+CLUMP_FLOOR = 0.01
+
+
+def clumps_at(sent, air, shown):
+    if sent is None or air is None or shown is None:
+        return None
+    if max(sent, air, shown) < CLUMP_FLOOR:
+        return "not clumped"
+    if sent >= 0.005 and sent >= 0.5 * air:
+        return "sent"
+    if air >= 0.5 * shown:
+        return "air"
+    return "app"
+
+
 def shown_fields(rep, fr, mins):
     """B243: the client's frames shown (report `shown_pace`) and the hub's small frames (frame-size rows'
-    `small_frames`); every field None when absent."""
+    `small_frames`); every field None when absent. B262: beside them, frames leaving the hub (the rows'
+    `send_gap_hist`, `cap_to_send_hist`) and frames arriving (the report's `shown_pace.arrival`), and the verdict."""
     sp = rep.get("shown_pace") if isinstance(rep.get("shown_pace"), dict) else {}
     hist = sp.get("hist") if isinstance(sp.get("hist"), list) and len(sp.get("hist")) == 5 else None
     small = [r["small"] for _, r in fr if isinstance(r.get("small"), int)]
+    send_hist = _sum_hists([r.get("send_hist") for _, r in fr])
+    send_over = [r["send_over25"] for _, r in fr if isinstance(r.get("send_over25"), int)]
+    cap_hist = _sum_hists([r.get("cap_hist") for _, r in fr])
+    arr = sp.get("arrival") if isinstance(sp.get("arrival"), dict) else {}
+    a1 = arr.get("first_packet") if isinstance(arr.get("first_packet"), dict) else {}
+    a2 = arr.get("last_packet") if isinstance(arr.get("last_packet"), dict) else {}
+    arr_first, arr_last = _hist5(a1.get("hist")), _hist5(a2.get("hist"))
+    b262 = {
+        "hub_send_gap_hist": send_hist,
+        "hub_send_over_50_share": _over50(send_hist),
+        "hub_send_gaps_over_25": sum(send_over) if send_over else None,
+        "hub_cap_to_send_hist": cap_hist,
+        "arr_first_hist": arr_first,
+        "arr_last_hist": arr_last,
+        "arr_last_over_50_share": _over50(arr_last),
+        "arr_last_over_25": a2.get("over_25ms") if isinstance(a2.get("over_25ms"), int) else None,
+        "shown_over_25": sp.get("over_25ms") if isinstance(sp.get("over_25ms"), int) else None,
+        "clumps_at": clumps_at(_over50(send_hist), _over50(arr_last), _over50(hist)),
+    }
     return {
+        **b262,
         "shown_hist": hist,
         "shown_over_50_share": rnd((hist[3] + hist[4]) / sum(hist), 4) if hist and sum(hist) else None,
         "shown_missed_per_min": rnd(sp["refreshes_missed"] / mins, 2) if isinstance(sp.get("refreshes_missed"), (int, float)) and mins else None,

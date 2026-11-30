@@ -24,6 +24,11 @@ import org.json.JSONObject
  * (on the vsync grid, after the release) or an echo of the release time, or absent. Android documents the callback
  * as informational, possibly late and batched, and allowed to miss frames that were rendered; a missed callback
  * reads as one frame never shown plus one refresh shown twice, so both counts are upper bounds.
+ *
+ * B261: on by default on both device classes ([MeasureDefault]); `debug.privyhub.shown_pace=0` turns it off.
+ * B262 (the same object): frames ARRIVING beside frames shown -- the time between the first packets of two frames
+ * and between their last (marker) packets, the receiver's own clock ([onArrival]), in the same histogram, with the
+ * gaps over 25 ms counted for all three (first packet, last packet, shown) as the hub counts its sends.
  */
 class ShownPace(refreshHz: Float) {
     companion object {
@@ -47,6 +52,13 @@ class ShownPace(refreshHz: Float) {
                 null
             }
 
+        /** B261: the object when [choice] is on (null = off: no hook, no report key, no heartbeat field). */
+        fun fromChoice(choice: MeasureDefault.Choice, refreshHz: () -> Float): ShownPace? =
+            if (choice.on) ShownPace(try { refreshHz() } catch (_: Throwable) { 0f }) else null
+
+        // B262: a gap over this is counted apart (the hub's `send_gaps_over_25` the same)
+        const val OVER_NS = 25_000_000L
+
         fun bucket(gapNs: Long): Int {
             val ms = gapNs / 1_000_000.0
             for ((i, e) in EDGES_MS.withIndex()) if (ms <= e) return i
@@ -66,6 +78,65 @@ class ShownPace(refreshHz: Float) {
     private var pauses = 0L
     private var maxGapNs = 0L
     private var shown = 0L
+
+    // B262: frames arriving (first packet, last packet) and the over-25 counts
+    private class Gaps {
+        var lastNs = -1L
+        val hist = LongArray(EDGES_MS.size + 1)
+        val window = LongArray(EDGES_MS.size + 1)
+        var over25 = 0L
+        var windowOver25 = 0L
+        var pauses = 0L
+        var frames = 0L
+
+        fun note(nowNs: Long) {
+            frames += 1
+            if (lastNs >= 0L) {
+                val gap = nowNs - lastNs
+                if (gap > PAUSE_NS) {
+                    pauses += 1
+                } else if (gap >= 0L) {
+                    val b = bucket(gap)
+                    hist[b] += 1
+                    window[b] += 1
+                    if (gap > OVER_NS) {
+                        over25 += 1
+                        windowOver25 += 1
+                    }
+                }
+            }
+            lastNs = nowNs
+        }
+
+        fun query(name: String): String {
+            val q = "&${name}_hist=" + window.joinToString(",") + "&${name}_over25=" + windowOver25
+            window.fill(0L)
+            windowOver25 = 0L
+            return q
+        }
+
+        fun report(): JSONObject = JSONObject().apply {
+            put("frames", frames)
+            put("hist", org.json.JSONArray(hist.toList()))
+            put("over_25ms", over25)
+            put("pauses_over_2s", pauses)
+        }
+    }
+
+    private val arrFirst = Gaps()
+    private val arrLast = Gaps()
+    private var shownOver25 = 0L
+    private var windowShownOver25 = 0L
+
+    /** B262: the receiver: a frame's first packet ([first]) or its last (marker) packet arrived at [nowNs]. */
+    fun onArrival(first: Boolean, nowNs: Long) {
+        synchronized(lock) { (if (first) arrFirst else arrLast).note(nowNs) }
+    }
+
+    // for the JVM tests
+    internal fun arrivalHistogram(first: Boolean): List<Long> = synchronized(lock) { (if (first) arrFirst else arrLast).hist.toList() }
+    internal fun arrivalOver25(first: Boolean): Long = synchronized(lock) { (if (first) arrFirst else arrLast).over25 }
+    internal fun shownOver25Total(): Long = synchronized(lock) { shownOver25 }
 
     fun missedOf(gapNs: Long): Long = maxOf(0L, (gapNs + periodNs / 2) / periodNs - 1)
 
@@ -219,6 +290,10 @@ class ShownPace(refreshHz: Float) {
                     missed += m
                     windowMissed += m
                     if (gap > maxGapNs) maxGapNs = gap
+                    if (gap > OVER_NS) {   // B262
+                        shownOver25 += 1
+                        windowShownOver25 += 1
+                    }
                 }
             }
             lastNs = nowNs
@@ -228,9 +303,12 @@ class ShownPace(refreshHz: Float) {
     /** The heartbeat's fields for the window since the last call, then the window cleared. */
     fun heartbeatQuery(): String =
         synchronized(lock) {
-            val q = "&shown_hist=" + window.joinToString(",") + "&shown_missed=" + windowMissed
+            val q = "&shown_hist=" + window.joinToString(",") + "&shown_missed=" + windowMissed +
+                // B262: the over-25 count of frames shown and the arrivals' windows
+                "&shown_over25=" + windowShownOver25 + arrFirst.query("arr_first") + arrLast.query("arr_last")
             window.fill(0L)
             windowMissed = 0L
+            windowShownOver25 = 0L
             q
         }
 
@@ -252,8 +330,43 @@ class ShownPace(refreshHz: Float) {
                 put("refreshes_missed", missed)
                 put("pauses_over_2s", pauses)
                 put("max_gap_ms", maxGapNs / 1_000_000.0)
+                // B262: frames arriving beside frames shown, the same edges; gaps over 25 ms counted in all three
+                put("over_25ms", shownOver25)
+                put("arrival", JSONObject().apply {
+                    put("first_packet", arrFirst.report())
+                    put("last_packet", arrLast.report())
+                    put("note", "the receiver's clock: the time between two frames' first packets, and their last (marker) packets")
+                })
                 // B251: what the panel showed (empty counts when the decoder gives no render times)
                 put("panel", panelReportLocked())
             }
         }
+}
+
+/**
+ * B261: shown pace and press timing measure by default on both device classes (the user's choice made to stick):
+ * the property not set (or the read failing) = on, "default: on"; set, `0` = off and anything else on, "property".
+ * Each costs per frame, not per packet (B248's reading of the receive path).
+ */
+object MeasureDefault {
+    const val WHY_PROPERTY = "property"
+    const val WHY_DEFAULT = "default: on"
+
+    data class Choice(val on: Boolean, val why: String)
+
+    fun choose(value: String?): Choice {
+        val v = value?.trim()
+        if (v.isNullOrEmpty()) return Choice(true, WHY_DEFAULT)
+        return Choice(v != "0", WHY_PROPERTY)
+    }
+
+    fun chooseFromSystem(property: String): Choice =
+        choose(
+            try {
+                val get = Class.forName("android.os.SystemProperties").getMethod("get", String::class.java)
+                get.invoke(null, property) as? String
+            } catch (_: Throwable) {
+                null
+            }
+        )
 }

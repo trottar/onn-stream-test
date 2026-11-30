@@ -875,6 +875,8 @@ open class NativeStreamActivity :
             ).also {
                 // B234: each access unit's RTP timestamp to press timing (null = today)
                 pressTiming?.let { pt -> it.onAccessUnitRtp = { ts, rx -> pt.onAccessUnit(ts, rx) } }
+                // B262: frames arriving (first and last packet) to shown pace (null = nothing)
+                shownPace?.let { sp -> it.onFrameArrival = { first, t -> sp.onArrival(first, t) } }
                 it.start()
             }
         // B10: the loss guard on the receiver (null = today)
@@ -2552,20 +2554,28 @@ open class NativeStreamActivity :
         noteDisplayMode()
         displayModeLog.report()?.let { root.put("display_mode", it) }
 
-        // B243: the time between frames shown (null = today: no key)
+        // B243: the time between frames shown (null: no key); B261: on unless the property is 0, and why
         shownPace?.let { sp -> root.put("shown_pace", sp.report()) }
+        root.put("shown_pace_why", shownPaceChoice.why)
+        root.put("shown_pace_on", shownPace != null)
 
         // B252: frames released on the display's beat (null = today: no key)
         framePace?.let { fp ->
             val ms = if (sessionStartedAtNs > 0L) (System.nanoTime() - sessionStartedAtNs) / 1_000_000L else 0L
             root.put("frame_pace", fp.report(framePaceRefreshHz, ms))
         }
+        // B261: the value used (0 = off) and why ("default: tv", "default: handheld", "property"), as the guard's
+        root.put("frame_pace_target", if (framePace != null) framePaceChoice.target ?: 0 else 0)
+        root.put("frame_pace_why", framePaceChoice.why)
 
         // B234: press timing (null = today: no key)
         pressTiming?.let { pt ->
             pt.controlRoundTripMs = clientHealthControlRoundTripMs
             root.put("press_timing", pt.report())
         }
+        // B261: on unless the property is 0, and why
+        root.put("press_timing_why", pressTimingChoice.why)
+        root.put("press_timing_on", pressTiming != null)
 
         // B10: the loss guard's mode and counters; B244: and why ("property", "default: tv", "default: handheld")
         root.put("loss_guard_why", lossGuardChoice.why)
@@ -2858,22 +2868,28 @@ open class NativeStreamActivity :
     // B244: the default by device class: not set, off on "tv" (no object: as the onn's builds since 10-29), on elsewhere
     private val lossGuardChoice: LossGuardFlag.Choice by lazy { LossGuardFlag.chooseFromSystem(identityDeviceClass) }
     private val lossGuard: LossGuard? by lazy { lossGuardChoice.mode?.let { LossGuard(it) } }
-    // B234: debug.privyhub.press_timing=1 (absent = today: null, no stamp, no hook, no report key)
-    private val pressTiming: PressTiming? by lazy { PressTiming.fromSystem() }
-    // B243: debug.privyhub.shown_pace=1 (absent = today: null, no hook, no report key, no heartbeat field)
+    // B234: press timing; B261: on by default on both classes, debug.privyhub.press_timing=0 off (null: no stamp,
+    // no hook, no report object)
+    private val pressTimingChoice: MeasureDefault.Choice by lazy { MeasureDefault.chooseFromSystem(PressTiming.PROPERTY) }
+    private val pressTiming: PressTiming? by lazy { PressTiming.fromChoice(pressTimingChoice) }
+    // B243: shown pace; B261: on by default on both classes, debug.privyhub.shown_pace=0 off (null: no hook, no
+    // report object, no heartbeat field)
+    private val shownPaceChoice: MeasureDefault.Choice by lazy { MeasureDefault.chooseFromSystem(ShownPace.PROPERTY) }
     @Suppress("DEPRECATION")
-    private val shownPace: ShownPace? by lazy { ShownPace.fromSystem { windowManager.defaultDisplay.refreshRate } }
+    private val shownPace: ShownPace? by lazy { ShownPace.fromChoice(shownPaceChoice) { windowManager.defaultDisplay.refreshRate } }
 
     // B252: debug.privyhub.frame_pace=<1-4> (absent = today: null, frames released the moment they are decoded, no key)
     @Suppress("DEPRECATION")
     private val framePaceRefreshHz: Float by lazy {
         (try { windowManager.defaultDisplay.refreshRate } catch (_: Throwable) { 60f }).let { if (it in 20f..240f) it else 60f }
     }
+    // B261: the target by device class (one refresh on "tv", off on "handheld"); the property set still decides
+    private val framePaceChoice: FramePace.Companion.Choice by lazy { FramePace.chooseFromSystem(identityDeviceClass) }
     private val vsyncGrid: VsyncGrid? by lazy {
-        FramePace.targetFromSystem()?.let { VsyncGrid((1_000_000_000.0 / framePaceRefreshHz).toLong()) }
+        framePaceChoice.target?.let { VsyncGrid((1_000_000_000.0 / framePaceRefreshHz).toLong()) }
     }
     private val framePace: FramePace<AvcLowLatencyDecoder.PacedFrame>? by lazy {
-        vsyncGrid?.let { g -> FramePace.targetFromSystem()?.let { FramePace(it, g.periodNs) } }
+        vsyncGrid?.let { g -> framePaceChoice.target?.let { FramePace(it, g.periodNs) } }
     }
     @Volatile
     private var vsyncWatching = false

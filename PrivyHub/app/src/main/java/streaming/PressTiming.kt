@@ -22,6 +22,9 @@ import java.nio.ByteOrder
  * clock offset (NTP-style from the stamp going up and the tag coming down, assumed symmetric; the control echo's
  * round trip is recorded beside it as the bound): send wait, uplink, the hub's apply, apply -> capture,
  * capture -> forward (encode + send), downlink, receive -> shown.
+ *
+ * B261: on by default on both device classes ([MeasureDefault], [fromChoice]); the property `0` turns it off. A hub
+ * without PRIVYHUB_PRESS_TIMING=1 (and every older hub) never reads the two fields and sends no tag.
  */
 class PressTiming(private val clockUs: () -> Long = { System.nanoTime() / 1000L }) {
     companion object {
@@ -42,6 +45,9 @@ class PressTiming(private val clockUs: () -> Long = { System.nanoTime() / 1000L 
             } catch (_: Throwable) {
                 null
             }
+
+        /** B261: on by default on both classes ([MeasureDefault]); `debug.privyhub.press_timing=0` off (null). */
+        fun fromChoice(choice: MeasureDefault.Choice): PressTiming? = if (choice.on) PressTiming() else null
 
         data class Tag(val rtpTs: Long, val seq: Int, val flags: Int, val recvUs: Long, val applyUs: Long,
                        val capUs: Long, val fwdUs: Long, val sentUs: Long)

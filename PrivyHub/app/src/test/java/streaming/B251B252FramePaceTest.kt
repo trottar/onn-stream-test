@@ -39,7 +39,7 @@ class B251B252FramePaceTest {
         assertEquals(1, Regex("setOnFrameRenderedListener").findAll(dec).count())   // only inside watchPanel
         val act = File("src/main/java/streaming/NativeStreamActivity.kt").readText()
         assertEquals(2, Regex("attachPanelAndPace\\(d\\)").findAll(act).count())
-        assertTrue(act.contains("FramePace.targetFromSystem()?.let { VsyncGrid("))
+        assertTrue(act.contains("framePaceChoice.target?.let { VsyncGrid("))   // B261: the choice by device class
         assertEquals(1, Regex("framePace\\?\\.let \\{ fp ->\\s+val ms").findAll(act).count())   // the report key
         assertTrue(act.contains("shownPace?.let { sp ->\n            d.onShownPts"))           // B251 only with shown pace
     }

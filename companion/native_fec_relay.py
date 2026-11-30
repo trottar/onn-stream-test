@@ -101,6 +101,12 @@ FRAME_LARGE_PACKETS = 40
 # SMALL_FRAME_BYTES, what a picture that did not change encodes to (an all-skip P frame; a near-still scene can be as
 # small, so it is a sign, not a proof). Absent = today: no key, every row byte for byte as before.
 SHOWN_PACE = (os.environ.get("PRIVYHUB_SHOWN_PACE") or "").strip() == "1"
+# B262: and the time between frames leaving the hub (each frame's first packet handed to the socket) and capture to
+# that send, per second (into the same rows) and per session (frame_size_status()["send_pace"]). Absent = today:
+# nothing imported, no hook, every row byte for byte as before.
+_send_pace_mod = None
+if SHOWN_PACE:
+    import send_pace as _send_pace_mod
 SMALL_FRAME_BYTES = 400
 FRAME_HUGE_PACKETS = 80
 
@@ -262,6 +268,8 @@ class NativeVideoFecRelay:
         )
         self._frame_unwritten: deque[dict[str, Any]] = deque()
         self._frame_hist = [0] * (FRAME_HIST_BUCKETS + 1)
+        self._send_pace = None        # B262: set at start() under PRIVYHUB_SHOWN_PACE=1 only
+        self._send_pace_ts = None
         self._frames_total = 0
         self._frame_packets_total = 0
         self._frame_max_packets = 0
@@ -360,6 +368,10 @@ class NativeVideoFecRelay:
             self._sent_bytes = 0
             self._send_call_total_ns = 0
             self._send_call_max_ns = 0
+
+            # B262: per session, under PRIVYHUB_SHOWN_PACE=1 only (None = today)
+            self._send_pace = _send_pace_mod.SendPace() if _send_pace_mod is not None else None
+            self._send_pace_ts = None
 
             # D-BASE-P5: per-session, like every other counter here.
             self._frame_timestamp = None
@@ -625,6 +637,11 @@ class NativeVideoFecRelay:
             parity=False,
         )
 
+        # B262: a frame's first packet just left (None = today: skipped)
+        if self._send_pace is not None and parsed is not None and parsed.timestamp != self._send_pace_ts:
+            self._send_pace_ts = parsed.timestamp
+            self._send_pace.on_first_packet_sent(parsed.timestamp, parsed.ssrc, time.monotonic())
+
         if parsed is None:
             with self._lock:
                 self._skipped_packets += 1
@@ -805,6 +822,11 @@ class NativeVideoFecRelay:
         bucket["mean_bytes"] = int(
             bucket["payload_bytes"] / bucket["frames"]
         ) if bucket["frames"] else 0
+
+        # B262: the frames that left in this second (and any earlier second without a row), under the flag only
+        send_pace = getattr(self, "_send_pace", None)
+        if send_pace is not None:
+            bucket.update(send_pace.take_upto(bucket["t"]) or _send_pace_mod._empty())
 
         self._frame_buckets.append(bucket)
         self._frame_unwritten.append(bucket)
@@ -1001,6 +1023,8 @@ class NativeVideoFecRelay:
             "packet_histogram": list(self._frame_hist),
             "byte_histogram": list(self._frame_byte_hist),
             "buckets": list(self._frame_buckets),
+            # B262: per session, under PRIVYHUB_SHOWN_PACE=1 only (absent = today: no key)
+            **({"send_pace": self._send_pace.status()} if getattr(self, "_send_pace", None) is not None else {}),
         }
 
     def _emit_group_locked(self) -> None:
@@ -1287,6 +1311,11 @@ class NativeVideoFecRelay:
                 packet,
                 parity=parity,
             )
+
+            # B262: the paced frame's first packet just left (None = today: skipped)
+            if index == 0 and not parity and self._send_pace is not None and len(packet) >= 12:
+                ts, ssrc = struct.unpack_from("!II", packet, 4)
+                self._send_pace.on_first_packet_sent(ts, ssrc, time.monotonic())
 
         late = (
             time.perf_counter_ns() - first_ns

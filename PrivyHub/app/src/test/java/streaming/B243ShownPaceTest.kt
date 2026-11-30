@@ -68,10 +68,10 @@ class B243ShownPaceTest {
         p.onShown(t)
         for (i in 0 until 3) { t += 16_667_000L; p.onShown(t) }
         t += 120 * ms; p.onShown(t)
-        assertEquals("&shown_hist=3,0,0,0,1&shown_missed=6", p.heartbeatQuery())
-        assertEquals("&shown_hist=0,0,0,0,0&shown_missed=0", p.heartbeatQuery())
+        assertEquals("&shown_hist=3,0,0,0,1&shown_missed=6", p.heartbeatQuery().substringBefore("&shown_over25"))   // B262: today's two fields first, unchanged
+        assertEquals("&shown_hist=0,0,0,0,0&shown_missed=0", p.heartbeatQuery().substringBefore("&shown_over25"))   // B262: today's two fields first, unchanged
         t += 16_667_000L; p.onShown(t)
-        assertEquals("&shown_hist=1,0,0,0,0&shown_missed=0", p.heartbeatQuery())
+        assertEquals("&shown_hist=1,0,0,0,0&shown_missed=0", p.heartbeatQuery().substringBefore("&shown_over25"))   // B262: today's two fields first, unchanged
         assertEquals(listOf(4L, 0L, 0L, 0L, 1L), p.histogram())     // the session's totals are kept
     }
 

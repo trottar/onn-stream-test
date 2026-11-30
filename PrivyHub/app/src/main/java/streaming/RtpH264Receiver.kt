@@ -101,6 +101,11 @@ class RtpH264Receiver(
     @Volatile
     var onAccessUnitRtp: ((Long, Long) -> Unit)? = null
 
+    // B262: shown pace's view of frames arriving (first = a new RTP timestamp's first packet, else its marker
+    // packet; System.nanoTime); null = nothing
+    @Volatile
+    var onFrameArrival: ((Boolean, Long) -> Unit)? = null
+
     companion object {
         private const val FEC_HEADER_SIZE =
             23
@@ -2286,6 +2291,7 @@ class RtpH264Receiver(
             }
 
             currentTimestamp = timestamp
+            onFrameArrival?.invoke(true, System.nanoTime())   // B262 (null = nothing)
             currentCorrupt = sequenceGap
             currentSequenceGap = sequenceGap
             currentAccessUnitPacketCount = 0L
@@ -2341,6 +2347,7 @@ class RtpH264Receiver(
         }
 
         if (marker) {
+            onFrameArrival?.invoke(false, System.nanoTime())   // B262 (null = nothing)
             if (!currentCorrupt && accessUnit.size() > 0) {
                 val frame = accessUnit.toByteArray()
                 val isIdr =
