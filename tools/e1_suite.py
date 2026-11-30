@@ -177,9 +177,14 @@ GAMECUBE = "PRIVYHUB_GAMECUBE=1"
 # no bitrate step up while a starved window (wan_telemetry's window test) lies in the last 180 s; a step down is never
 # blocked -- through its own drop-in (step-hold.conf); the adopted environ is exactly these nineteen names
 STEP_HOLD = "PRIVYHUB_STEP_HOLD_STARVED=1"
+# The two measuring switches (kept on 2026-11-30, the user's "Keep"; session A, ONN_GUARD_2026-11-30.md /
+# ONN_CONFIRM_D_2026-11-30.md): B243's shown pace and B234's press timing on the hub, each through its own drop-in
+# (shown-pace.conf, press-timing.conf); the adopted environ is exactly these twenty-one names
+SHOWN_PACE = "PRIVYHUB_SHOWN_PACE=1"
+PRESS_TIMING = "PRIVYHUB_PRESS_TIMING=1"
 ADOPTED = sorted([LIVE, INDEX, SNES_CORE, RECOVERY, SNES_CAPTURE, OVERLAY, IDENTITY, AUDIO_CODEC, LINK_REPORT,
                   LINK_RECOVERY, RESTART_FAST, RESTART_FAST_UNLOCK, REMOTE, STEP_IN_PLACE, VOD_LOG, PS2, N64, GAMECUBE,
-                  STEP_HOLD])
+                  STEP_HOLD, SHOWN_PACE, PRESS_TIMING])
 FLAG_NAMES = ["PRIVYHUB_ADAPTIVE_BITRATE_INJECT", "PRIVYHUB_ADAPTIVE_BITRATE_TOP", "PRIVYHUB_PS1_LOOK",
               "PRIVYHUB_NATIVE_PROFILE_ID", "PRIVYHUB_FEC_SCHEME"]
 RA_CFG = Path.home() / ".config/retroarch/config"
@@ -1090,13 +1095,15 @@ def preflight() -> dict:
          "drop_in_n64": f"Environment={N64}" in sh(["systemctl", "--user", "cat", UNIT]),
          "drop_in_gamecube": f"Environment={GAMECUBE}" in sh(["systemctl", "--user", "cat", UNIT]),
          "drop_in_step_hold": f"Environment={STEP_HOLD}" in sh(["systemctl", "--user", "cat", UNIT]),
+         "drop_in_shown_pace": f"Environment={SHOWN_PACE}" in sh(["systemctl", "--user", "cat", UNIT]),
+         "drop_in_press_timing": f"Environment={PRESS_TIMING}" in sh(["systemctl", "--user", "cat", UNIT]),
          "e3_dropin_absent": not DROPIN.exists(), "e4_constraint_absent": not E4_DROPIN.exists()}
     d["ok"] = (d["manager"] == [] and d["environ"] == ADOPTED and d["adb"] and d["drop_in_live"] and d["drop_in_index"]
                and d["drop_in_snes_core"] and d["drop_in_recovery"] and d["drop_in_snes_capture"] and d["drop_in_overlay"]
                and d["drop_in_identity"] and d["drop_in_audio_codec"] and d["drop_in_link_report"]
                and d["drop_in_link_recovery"] and d["drop_in_restart_fast"] and d["drop_in_restart_fast_unlock"]
                and d["drop_in_remote"] and d["drop_in_step_in_place"] and d["drop_in_vod_log"] and d["drop_in_ps2"] and d["drop_in_n64"]
-               and d["drop_in_gamecube"] and d["drop_in_step_hold"]
+               and d["drop_in_gamecube"] and d["drop_in_step_hold"] and d["drop_in_shown_pace"] and d["drop_in_press_timing"]
                and d["e3_dropin_absent"] and d["e4_constraint_absent"])
     return d
 

@@ -13,7 +13,7 @@ Headings are fixed by `tools/check_memory_health.py`; do not rename. The history
 
 **Phase H CLOSED at its checkpoint 2026-11-09** on the user's "Close H" (`evidence/H5_CHECKPOINT_2026-11-09.md`).
 **H6 (feature parity) OPEN**: the first parity queue met (B76-B81, B84-B92; HOME-12V); its rest on the user's pick. The G track CLOSED (G9, 2026-11-07). Phase E stays ACTIVE (E1 FROZEN,
-E2 MEASURED, E3 / E4 CLOSED). The adopted environ is **NINETEEN lines** (the step hold, 2026-11-29). APK **`ca53df0d…` CONFIRMED**.
+E2 MEASURED, E3 / E4 CLOSED). The adopted environ is **TWENTY-ONE lines** (the two measuring switches, 2026-11-30). APK **`ca53df0d…` CONFIRMED**.
 **H7 (PrivyParty) OPEN**: hub side since 2026-11-11; PC side in a separate repo (`docs/ROADMAP.md` §H7, §PrivyParty).
 **G6 (the tablet handheld) OPEN** 2026-11-19 at secondary priority: G6-S1 met (`architecture/G6_HANDHELD_PLAN_2026-11-19.md`).
 
@@ -27,8 +27,8 @@ E2 MEASURED, E3 / E4 CLOSED). The adopted environ is **NINETEEN lines** (the ste
 
 ## Verified State
 
-**The nineteen adopted lines.** Each one is its own drop-in under
-`~/.config/systemd/user/privyhub-companion.service.d/`. `tools/e1_suite.py` `ADOPTED` lists the same nineteen, and
+**The twenty-one adopted lines.** Each one is its own drop-in under
+`~/.config/systemd/user/privyhub-companion.service.d/`. `tools/e1_suite.py` `ADOPTED` lists the same twenty-one, and
 `e3_state.py --check` reads them back.
 
 | # | Line | Drop-in | Gate (record) |
@@ -52,6 +52,8 @@ E2 MEASURED, E3 / E4 CLOSED). The adopted environ is **NINETEEN lines** (the ste
 | 17 | `PRIVYHUB_N64=1` | `n64.conf` | G-A15 (`HOME_7_…_2026-11-08`) |
 | 18 | `PRIVYHUB_GAMECUBE=1` | `gamecube.conf` | G-A16 (`HOME_9_GC_2026-11-09`) |
 | 19 | `PRIVYHUB_STEP_HOLD_STARVED=1` | `step-hold.conf` | B233, the user's "Yes let's put on" (`ADOPT_STEP_HOLD_2026-11-29`) |
+| 20 | `PRIVYHUB_SHOWN_PACE=1` | `shown-pace.conf` | B243, kept at the user's "Keep" (`ONN_GUARD_2026-11-30`; counts `ONN_CONFIRM_D_2026-11-30`) |
+| 21 | `PRIVYHUB_PRESS_TIMING=1` | `press-timing.conf` | B234, kept at the user's "Keep" (same) |
 
 Records under `evidence/`. Line 10 implies the input hold, B6, B8, the `state` path, the stall signal and resume (B33
 live inside it); line 13 acts only on a remote-class session (floor start and climb, remote ladder, 7000 cap, WAN
@@ -63,18 +65,18 @@ the name out of `tools/e1_suite.py` `ADOPTED`. Each record names its exceptions;
 **The client.**
 - APK **`ca53df0d…` CONFIRMED** on the onn (HOME-12V, queue AH), pinned in the three places; `218d9a82…` (HOME-12U)
   in `home12v_previous/`. Not confirmed: `de6682db…`, `c801caab…`, `3f21e2c6…`.
-- **Installed where** (ONE_BUILD and ONN_GUARD, 2026-11-30, read on the devices; `evidence/ONE_BUILD_2026-11-30.md`, `evidence/ONN_GUARD_2026-11-30.md`):
+- **Installed where** (ONE_BUILD and ONN_GUARD, 2026-11-30, read on the devices; `evidence/ONE_BUILD_2026-11-30.md`, `evidence/ONN_GUARD_2026-11-30.md`, `evidence/ONN_CONFIRM_D_2026-11-30.md`):
 
   | device | before | after | confirmed by | way-back file |
   |---|---|---|---|---|
-  | the onn | `ca53df0d…` CONFIRMED, pinned (1.0 / 1) | `ca53df0d…` (C tried 02:00-02:16Z, NOT CONFIRMED: O2; D `e74c1ade…` (2cf187c6 / 360) tried 07:32-07:43Z, not confirmed: the guard not the cause, §4 not run) | HOME-12V; read back over adb 07:47Z | `PrivyHub/app/build/one_build_previous/onn_ca53df0d_app-debug.apk` |
+  | the onn | `ca53df0d…` CONFIRMED, pinned (1.0 / 1) | `ca53df0d…` (C tried 02:00-02:16Z, NOT CONFIRMED: O2; D `e74c1ade…` (2cf187c6 / 360) tried 07:32-07:43Z (ONN_GUARD: not the guard) and 07:57-17:43Z (ONN_CONFIRM_D: NOT CONFIRMED, O2 — 7 min 35 s of the 10)) | HOME-12V; read back over adb 17:43Z | `PrivyHub/app/build/one_build_previous/onn_ca53df0d_app-debug.apk` |
   | the tablet | `0a631e79…` candidate (1.0 / 1) | **C `7e244f82…`** (60cfd801 / 357) | its 01:55Z report (`app_version` 60cfd801); c1–c14 13 met, c4 not (292 ms), kept on the user's "Keep" | `…/one_build_previous/tablet_0a631e79_app-debug.apk` (by uninstall + re-pair only) |
 
   From queue BY on, a build names itself (versionName the commit's short hash, versionCode the commit count), so the
   next install on either device is a version-code upgrade and every way back to these two is a downgrade.
 - **The hub's two measuring switches are ON, kept on the user's word (ONN_GUARD, 2026-11-30):** `shown-pace.conf`
-  (`PRIVYHUB_SHOWN_PACE=1`) and `press-timing.conf` (`PRIVYHUB_PRESS_TIMING=1`): 21 companion lines, not adopted
-  (`e1_suite` `ADOPTED` 19, so its preflight reads them as extra). Off: move both to `~/privyhub_dropins_off/`,
+  (`PRIVYHUB_SHOWN_PACE=1`) and `press-timing.conf` (`PRIVYHUB_PRESS_TIMING=1`): 21 companion lines, rows 20 and 21
+  above (`e1_suite` `ADOPTED` 21 since ONN_CONFIRM_D). Off: move both to `~/privyhub_dropins_off/`,
   daemon-reload, one restart with no game running.
 - The twenty client properties are empty. Three devices are paired, with `identity_v2` on: the onn, the tablet
   (`dev-954a…`, the CONFIRMED APK unchanged) and a stale first tablet pairing (`dev-c320…`) awaiting removal.
