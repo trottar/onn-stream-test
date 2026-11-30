@@ -26,6 +26,7 @@ import java.util.concurrent.atomic.AtomicReference
  * - both: `frames_after_dropped_reference` = the non-IDR frames between a drop
  *   and the next IDR (queued = drawn corrupted; held = would have been).
  */
+// B244: not set, the default is by device class (LossGuardFlag.choose): off on "tv", B27's on elsewhere.
 enum class LossGuardMode(val wire: String) {
     GUARD("guard"),
     COUNT("count"),
@@ -50,6 +51,41 @@ object LossGuardFlag {
         } catch (_: Throwable) {
             parse(null)
         }
+
+    /**
+     * B244: the guard's default by device class (the user's one app, differences as settings). The property set
+     * (anything but empty) decides on either device exactly as [parse] does: `0` off, `count`, anything else on.
+     * Not set: on a "tv" (the onn) **off** -- no [LossGuard] object at all, as the onn's builds since 2026-10-29 ran
+     * (TRIP-PREP; B27 and B29 were left out of their tree), so B29's hold clock, quiet stall and keyframe requests
+     * never run either (B29's proof: with no guard the stall monitor is the old one byte for byte); on a "handheld",
+     * or a device whose class is not known, B27's default as today: on.
+     */
+    data class Choice(val mode: LossGuardMode?, val why: String)
+
+    const val WHY_PROPERTY = "property"
+    const val WHY_TV = "default: tv"
+    const val WHY_HANDHELD = "default: handheld"
+    const val WHY_OTHER = "default: class not known"
+
+    fun choose(value: String?, deviceClass: String?): Choice {
+        if (!value?.trim().isNullOrEmpty()) return Choice(parse(value), WHY_PROPERTY)
+        return when (deviceClass) {
+            BuildIdentity.TV -> Choice(null, WHY_TV)
+            BuildIdentity.HANDHELD -> Choice(parse(null), WHY_HANDHELD)
+            else -> Choice(parse(null), WHY_OTHER)
+        }
+    }
+
+    /** [choose] on the property read through reflection; a failed read is "not set". */
+    fun chooseFromSystem(deviceClass: String?): Choice {
+        val value = try {
+            val get = Class.forName("android.os.SystemProperties").getMethod("get", String::class.java)
+            get.invoke(null, PROPERTY) as? String
+        } catch (_: Throwable) {
+            null
+        }
+        return choose(value, deviceClass)
+    }
 }
 
 object KeyframeRequestPacket {

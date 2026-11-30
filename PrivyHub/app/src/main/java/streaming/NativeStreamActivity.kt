@@ -2551,7 +2551,9 @@ open class NativeStreamActivity :
             root.put("press_timing", pt.report())
         }
 
-        // B10: the loss guard's mode and counters (null = today: no key)
+        // B10: the loss guard's mode and counters; B244: and why ("property", "default: tv", "default: handheld")
+        root.put("loss_guard_why", lossGuardChoice.why)
+        if (lossGuard == null) root.put("loss_guard_mode", "off")
         lossGuard?.let { g ->
             root.put("loss_guard_mode", g.mode.wire)
             root.put("frames_after_dropped_reference", g.framesAfterDroppedReference.get())
@@ -2825,7 +2827,9 @@ open class NativeStreamActivity :
     }
 
     // B10: the loss guard, only with debug.privyhub.loss_guard=<1|count> (null = today).
-    private val lossGuard: LossGuard? by lazy { LossGuardFlag.fromSystem()?.let { LossGuard(it) } }
+    // B244: the default by device class: not set, off on "tv" (no object: as the onn's builds since 10-29), on elsewhere
+    private val lossGuardChoice: LossGuardFlag.Choice by lazy { LossGuardFlag.chooseFromSystem(identityDeviceClass) }
+    private val lossGuard: LossGuard? by lazy { lossGuardChoice.mode?.let { LossGuard(it) } }
     // B234: debug.privyhub.press_timing=1 (absent = today: null, no stamp, no hook, no report key)
     private val pressTiming: PressTiming? by lazy { PressTiming.fromSystem() }
     // B243: debug.privyhub.shown_pace=1 (absent = today: null, no hook, no report key, no heartbeat field)
