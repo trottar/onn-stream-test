@@ -832,6 +832,8 @@ open class NativeStreamActivity :
                                     pressTiming?.let { pt -> d.onRendered = { p, s -> pt.onRendered(p, s) } }
                                     // B243: the shown-pace hook (null = today)
                                     shownPace?.let { sp -> d.onShown = { t -> sp.onShown(t) } }
+                                    // B251 / B252 (null = today)
+                                    attachPanelAndPace(d)
                                 }
 
                             runOnUiThread {
@@ -2553,6 +2555,12 @@ open class NativeStreamActivity :
         // B243: the time between frames shown (null = today: no key)
         shownPace?.let { sp -> root.put("shown_pace", sp.report()) }
 
+        // B252: frames released on the display's beat (null = today: no key)
+        framePace?.let { fp ->
+            val ms = if (sessionStartedAtNs > 0L) (System.nanoTime() - sessionStartedAtNs) / 1_000_000L else 0L
+            root.put("frame_pace", fp.report(framePaceRefreshHz, ms))
+        }
+
         // B234: press timing (null = today: no key)
         pressTiming?.let { pt ->
             pt.controlRoundTripMs = clientHealthControlRoundTripMs
@@ -2855,6 +2863,50 @@ open class NativeStreamActivity :
     // B243: debug.privyhub.shown_pace=1 (absent = today: null, no hook, no report key, no heartbeat field)
     @Suppress("DEPRECATION")
     private val shownPace: ShownPace? by lazy { ShownPace.fromSystem { windowManager.defaultDisplay.refreshRate } }
+
+    // B252: debug.privyhub.frame_pace=<1-4> (absent = today: null, frames released the moment they are decoded, no key)
+    @Suppress("DEPRECATION")
+    private val framePaceRefreshHz: Float by lazy {
+        (try { windowManager.defaultDisplay.refreshRate } catch (_: Throwable) { 60f }).let { if (it in 20f..240f) it else 60f }
+    }
+    private val vsyncGrid: VsyncGrid? by lazy {
+        FramePace.targetFromSystem()?.let { VsyncGrid((1_000_000_000.0 / framePaceRefreshHz).toLong()) }
+    }
+    private val framePace: FramePace<AvcLowLatencyDecoder.PacedFrame>? by lazy {
+        vsyncGrid?.let { g -> FramePace.targetFromSystem()?.let { FramePace(it, g.periodNs) } }
+    }
+    @Volatile
+    private var vsyncWatching = false
+
+    /** B252: the main thread's Choreographer writes each vsync's time into the grid while the activity lives. */
+    private fun startVsyncWatch() {
+        val grid = vsyncGrid ?: return
+        runOnUiThread {
+            if (!vsyncWatching) {
+                vsyncWatching = true
+                val ch = android.view.Choreographer.getInstance()
+                ch.postFrameCallback(object : android.view.Choreographer.FrameCallback {
+                    override fun doFrame(frameTimeNanos: Long) {
+                        grid.noteVsync(frameTimeNanos)
+                        if (!isFinishing && !isDestroyed) ch.postFrameCallback(this) else vsyncWatching = false
+                    }
+                })
+            }
+        }
+    }
+
+    /** B251: the panel's render times (with shown pace); B252: the pacer (with frame_pace). Both null = nothing. */
+    private fun attachPanelAndPace(d: AvcLowLatencyDecoder) {
+        shownPace?.let { sp ->
+            d.onShownPts = { p, t -> sp.onReleased(p, t) }
+            d.watchPanel(Handler(Looper.getMainLooper())) { p, t -> sp.onPanel(p, t) }
+        }
+        framePace?.let { fp ->
+            d.vsyncGrid = vsyncGrid
+            d.framePace = fp
+            startVsyncWatch()
+        }
+    }
 
     // B5: the stream's Wi-Fi lock, only with debug.privyhub.wifi_lock=<low_latency|high_perf> (null = today).
     private val streamWifiLock: StreamWifiLock? by lazy { StreamWifiLock.fromSystem(this) }
@@ -4630,6 +4682,8 @@ open class NativeStreamActivity :
                         pressTiming?.let { pt -> d.onRendered = { p, s -> pt.onRendered(p, s) } }
                         // B243: the shown-pace hook on the rebuilt decoder too (null = today)
                         shownPace?.let { sp -> d.onShown = { t -> sp.onShown(t) } }
+                        // B251 / B252 on the rebuilt decoder too (null = today)
+                        attachPanelAndPace(d)
                     }
                 surfaceHold?.onDecoderBuilt()
             } catch (error: Exception) {

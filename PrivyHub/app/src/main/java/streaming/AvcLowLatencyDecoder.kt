@@ -75,6 +75,35 @@ class AvcLowLatencyDecoder(
     @Volatile
     var onShown: ((Long) -> Unit)? = null
 
+    // B251: the release with its pts (pts us, the time asked of the screen ns); null = today
+    @Volatile
+    var onShownPts: ((Long, Long) -> Unit)? = null
+
+    // B251: the decoder's on-frame-rendered callback (pts us, render time ns); set only through watchPanel
+    @Volatile
+    var onPanel: ((Long, Long) -> Unit)? = null
+
+    // B252: frames released on the display's beat (both null = today: each released the moment it is decoded)
+    @Volatile
+    var framePace: FramePace<PacedFrame>? = null
+
+    @Volatile
+    var vsyncGrid: VsyncGrid? = null
+
+    /** B252: a decoded frame waiting for its refresh (its owner: the decoder whose output buffer it is). */
+    class PacedFrame(val owner: Any, val index: Int, val ptsUs: Long)
+
+    private var paceNextSlotNs = 0L
+
+    /** B251: ask the codec for its render times, delivered on [handler]'s thread to [cb] (only with shown pace). */
+    fun watchPanel(handler: android.os.Handler, cb: (Long, Long) -> Unit) {
+        onPanel = cb
+        try {
+            codec.setOnFrameRenderedListener({ _, ptsUs, renderNs -> onPanel?.invoke(ptsUs, renderNs) }, handler)
+        } catch (_: Exception) {
+        }
+    }
+
     companion object {
         private const val INPUT_QUEUE_CAPACITY = 4
         private const val SLOW_EVENT_THRESHOLD_MS = 50L
@@ -593,6 +622,7 @@ class AvcLowLatencyDecoder(
         try {
             while (running) {
                 drainOutputs(info)
+                paceTick()
 
                 if (pending == null) {
                     pending =
@@ -696,8 +726,12 @@ class AvcLowLatencyDecoder(
                 }
 
                 drainOutputs(info)
+                paceTick()
             }
         } finally {
+            // B252: this decoder's frames still waiting are the codec's to free at stop (not counted as drops); a
+            // rebuilt decoder's stay with the pacer
+            framePace?.drain { it.owner === this }
             try {
                 codec.stop()
             } catch (_: Exception) {
@@ -893,6 +927,13 @@ class AvcLowLatencyDecoder(
                     )
                     staleOutputDrops
                         .incrementAndGet()
+                } else if (framePace != null && vsyncGrid != null) {
+                    // B252: held for its refresh; released, hooked and counted rendered in paceTick
+                    framePace?.offer(PacedFrame(this, outputIndex, info.presentationTimeUs), System.nanoTime())
+
+                    if (plausibleTimestamp) {
+                        recordRxToOutput(latencyMs)
+                    }
                 } else {
                     codec.releaseOutputBuffer(
                         outputIndex,
@@ -902,6 +943,8 @@ class AvcLowLatencyDecoder(
                     onRendered?.invoke(info.presentationTimeUs, System.nanoTime() / 1000L)
                     // B243: the time between frames shown (null = today)
                     onShown?.invoke(System.nanoTime())
+                    // B251: the release with its pts, for the panel's render time (null = today)
+                    onShownPts?.invoke(info.presentationTimeUs, System.nanoTime())
 
                     if (plausibleTimestamp) {
                         recordRxToOutput(latencyMs)
@@ -923,6 +966,46 @@ class AvcLowLatencyDecoder(
             }
 
             break
+        }
+    }
+
+    /**
+     * B252: once per loop turn. Each display refresh V, one period before it: the pacer's beat for V; frames over
+     * the target dropped (oldest first), the next one released asking the screen for V less 80 % of a period (the
+     * first vsync at or after that is V, as ExoPlayer's release helper does). Late by over two periods (the thread
+     * held up): the grid is re-read from now, and the next beat's catch-up drops what piled up.
+     */
+    private fun paceTick() {
+        val fp = framePace ?: return
+        val grid = vsyncGrid ?: return
+        val p = grid.periodNs
+        val now = System.nanoTime()
+        if (paceNextSlotNs == 0L || now - paceNextSlotNs > 2 * p) {
+            paceNextSlotNs = grid.vsyncAtOrAfter(now + p)
+        }
+        while (running && now >= paceNextSlotNs - p) {
+            val slot = paceNextSlotNs
+            val d = fp.onBeat(slot)
+            for (f in d.drop) {
+                if (f.owner !== this) continue
+                try {
+                    codec.releaseOutputBuffer(f.index, false)
+                } catch (_: Exception) {
+                }
+            }
+            val f = d.release
+            if (f != null && f.owner === this) {
+                val askNs = slot - p * 4 / 5
+                try {
+                    codec.releaseOutputBuffer(f.index, askNs)
+                    onRendered?.invoke(f.ptsUs, askNs / 1000L)
+                    onShown?.invoke(askNs)
+                    onShownPts?.invoke(f.ptsUs, askNs)
+                    renderedFrames.incrementAndGet()
+                } catch (_: Exception) {
+                }
+            }
+            paceNextSlotNs = grid.vsyncAtOrAfter(slot + p / 2)
         }
     }
 

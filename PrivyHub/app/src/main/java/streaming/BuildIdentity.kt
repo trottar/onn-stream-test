@@ -26,6 +26,7 @@ object BuildIdentity {
         "debug.privyhub.cheat_picker",
         "debug.privyhub.disc_change",
         "debug.privyhub.disc_safe",
+        "debug.privyhub.frame_pace",
         "debug.privyhub.link_notice",
         "debug.privyhub.link_report",
         "debug.privyhub.loss_guard",
