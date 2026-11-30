@@ -53,6 +53,11 @@ FEC_HEADER = struct.Struct("!4sBBHIIBBBHH")
 # Any other value is ignored (reads xor8_1) and says so in status.
 FEC_SCHEME_ENV = "PRIVYHUB_FEC_SCHEME"
 FEC_SCHEMES = ("xor8_1", "xor8_2")
+# B258, DEFAULT OFF: `PRIVYHUB_FEC_SCHEME_LAN=xor8_2` -- the 8+2 scheme above for a session whose client is NOT an
+# overlay address (the direct path at home), only while PRIVYHUB_FEC_SCHEME is unset (that line governs every path,
+# and counts as an encoder override; this one does not: the ladder keeps stepping). Absent, empty or any other value
+# = today (xor8_1 on every path; source "profile"). Source "lan_env" in status when it acts.
+FEC_SCHEME_LAN_ENV = "PRIVYHUB_FEC_SCHEME_LAN"
 FEC_VERSION_Q = 2
 
 # D-BASE-P3, diagnostic, DEFAULT OFF. Read from the environment at start().
@@ -154,6 +159,15 @@ class _RtpData:
     byte0: int
     payload_type: int
     payload: bytes
+
+
+def _is_overlay_client(client_ip: Any) -> bool:
+    """B258: G3's overlay address test (as the remote ladder classifies); a failed test counts as overlay (no change)."""
+    try:
+        import remote_ladder
+        return remote_ladder.routing_evidence_of(client_ip) == remote_ladder.EVIDENCE_OVERLAY
+    except Exception:
+        return True
 
 
 class NativeVideoFecRelay:
@@ -321,7 +335,7 @@ class NativeVideoFecRelay:
             # D-BASE-P3: re-read the knob, so the arm is whatever the
             # companion process was started with.
             self.pacing_us = self._configured_pacing_us()
-            self._configure_scheme()
+            self._configure_scheme(client_ip)
             self._pace_queue.clear()
             self._pending = []
             self._pending_first_ns = 0
@@ -1387,10 +1401,14 @@ class NativeVideoFecRelay:
 
         return value if value > 0 else 0
 
-    def _configure_scheme(self) -> None:
+    def _configure_scheme(self, client_ip: Any = None) -> None:
         raw = os.environ.get(FEC_SCHEME_ENV)
         if raw is None or raw.strip() == "":
             self.fec_scheme, self.fec_scheme_source = "xor8_1", "profile"
+            # B258: the direct path's own scheme (absent = today, returned above unchanged)
+            lan = (os.environ.get(FEC_SCHEME_LAN_ENV) or "").strip().lower()
+            if lan == "xor8_2" and client_ip is not None and not _is_overlay_client(client_ip):
+                self.fec_scheme, self.fec_scheme_source = "xor8_2", "lan_env"
             return
         value = raw.strip().lower()
         if value in FEC_SCHEMES:

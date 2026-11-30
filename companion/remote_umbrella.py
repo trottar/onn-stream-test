@@ -14,7 +14,13 @@ It means exactly `PRIVYHUB_REMOTE_LADDER=1`, `PRIVYHUB_START_RUNG=floor`, `PRIVY
 The umbrella sets no environment line, so nothing builds at import and today's hooks are untouched. An explicit
 individual line wins (present, any value): its module keeps its own object for every class; the umbrella leaves it.
 One `remote_config` row per session (the class, each line in force or not, why). **Absent = today**: nothing imports
-this module. Design: `docs/memory/evidence/b28_2026-10-28/design_written_before_code.md` (hashed before this code).
+this module.
+
+B258: `PRIVYHUB_LAN_START_RUNG=<5000|5500|6000|floor>` (only with the umbrella, and only while the start rung is the
+umbrella's own -- no explicit `PRIVYHUB_START_RUNG`): a **lan** session starts at that rung of the ladder's validated
+list (5000-7000) instead of 7000, and climbs by the ladder's own rule, exactly as G8-S2's start rung did on the LAN;
+the remote classes are untouched. Absent, empty or not a rung of the LAN list below 7000 = today (lan at 7000; an
+invalid value is said once in `remote_umbrella_config`). The `remote_config` row says `lan_start_rung` when it acts. Design: `docs/memory/evidence/b28_2026-10-28/design_written_before_code.md` (hashed before this code).
 """
 
 from __future__ import annotations
@@ -30,6 +36,7 @@ import remote_ladder as rl
 import start_rung as sr
 
 FLAG_ENV = "PRIVYHUB_REMOTE"
+LAN_START_ENV = "PRIVYHUB_LAN_START_RUNG"     # B258
 LADDER, START, CAP, TELEMETRY = ("PRIVYHUB_REMOTE_LADDER", "PRIVYHUB_START_RUNG", "PRIVYHUB_REMOTE_RUNG_CAP",
                                  "PRIVYHUB_WAN_TELEMETRY")
 LINES = {LADDER: "1", START: "floor", CAP: "7000", TELEMETRY: "1"}     # G4-S4's four
@@ -87,6 +94,18 @@ class RemoteUmbrella:
         if self.cap_on_umbrella_ladder:
             self.cap = rc.RemoteCap(self.explicit[CAP], self.ladder)
         self.start = sr.StartRung(LINES[START]) if START in self.implied else None
+        # B258: a lan session's own start rung (None = today: lan at 7000)
+        self.lan_start_raw = (environ.get(LAN_START_ENV) or "").strip().lower()
+        self.lan_start = None
+        self.lan_start_note = None
+        if self.lan_start_raw:
+            kind, value = sr.parse(self.lan_start_raw)
+            if self.start is None:
+                self.lan_start_note = "ignored: an explicit PRIVYHUB_START_RUNG governs every class"
+            elif kind == "floor" or (kind == "kbps" and value in sr.LAN_LIST and value < sr.REFERENCE_KBPS):
+                self.lan_start = sr.StartRung(self.lan_start_raw)
+            else:
+                self.lan_start_note = "ignored: not floor or a LAN rung below 7000 (%s)" % list(sr.LAN_LIST[:-1])
         self.telemetry: Any = None
         self.telemetry_note = "not built yet (the first remote session builds it)"
         self._cap_row_written = False
@@ -97,11 +116,17 @@ class RemoteUmbrella:
 
     # -- the record -------------------------------------------------------------------------------------------------
     def config(self) -> dict[str, Any]:
-        return {"flag": f"{FLAG_ENV}=1",
-                "lines": {k: (f"explicit {self.explicit[k][:32]}" if k in self.explicit else f"implied {LINES[k]}")
-                          for k in LINES},
-                "cap": self.cap.config_row() if self.cap is not None else None,
-                "acts_on": list(REMOTE_CLASSES), "lan": "today's, byte for byte"}
+        out = {"flag": f"{FLAG_ENV}=1",
+               "lines": {k: (f"explicit {self.explicit[k][:32]}" if k in self.explicit else f"implied {LINES[k]}")
+                         for k in LINES},
+               "cap": self.cap.config_row() if self.cap is not None else None,
+               "acts_on": list(REMOTE_CLASSES), "lan": "today's, byte for byte"}
+        if self.lan_start_raw:      # B258: only when the line is present
+            out["lan_start_rung"] = {"requested": self.lan_start_raw[:16], "in_force": self.lan_start is not None,
+                                     **({"note": self.lan_start_note} if self.lan_start_note else {})}
+            if self.lan_start is not None:
+                out["lan"] = f"today's but the start rung ({self.lan_start_raw[:16]})"
+        return out
 
     def _in_force(self, remote: bool) -> dict[str, Any]:
         out: dict[str, Any] = {}
@@ -124,6 +149,8 @@ class RemoteUmbrella:
 
     def _row(self, cls: str, session: int) -> None:
         row = {"class": cls, "session": session, "lines": self._in_force(cls != CLASS_LAN), "why": WHY[cls]}
+        if cls == CLASS_LAN and self.lan_start is not None:      # B258
+            row["lan_start_rung"] = self.lan_start_raw[:16]
         with self._lock:
             self.rows += 1
         try:
@@ -146,6 +173,9 @@ class RemoteUmbrella:
                 session = self.session
             if not self._is_overlay(client_ip):
                 self._to_lan()
+                if self.lan_start is not None:      # B258: the lan session's own start rung
+                    self.live.START_RUNG = self.lan_start
+                    self.native.START_RUNG = self.lan_start
                 self.cls = CLASS_LAN
                 self._row(CLASS_LAN, session)
                 return CLASS_LAN
@@ -227,6 +257,13 @@ class RemoteUmbrella:
                 native.START_RUNG = None
             with self.start._lock:
                 self.start.pending = None
+        if self.lan_start is not None:      # B258: put back before each class is applied
+            if live.START_RUNG is self.lan_start:
+                live.START_RUNG = None
+            if native.START_RUNG is self.lan_start:
+                native.START_RUNG = None
+            with self.lan_start._lock:
+                self.lan_start.pending = None
         if self.telemetry is not None:
             svc = self._svc()
             if svc is not None and svc.WAN_TELEMETRY is self.telemetry:
