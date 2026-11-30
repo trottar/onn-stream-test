@@ -784,11 +784,18 @@ class NativeControllerSender(
      * handheld activity calls it (design `g6_hm1_2026-11-19` §3); the send loop is unchanged.
      */
     fun writePlayerState(
-        player: Int, buttons: Int, lx: Short, ly: Short, rx: Short, ry: Short, lt: Int, rt: Int
+        player: Int, buttons: Int, lx: Short, ly: Short, rx: Short, ry: Short, lt: Int, rt: Int,
+        eventTimeMs: Long = -1L
     ): Boolean {
         if (player !in 0 until PLAYER_COUNT) return false
         synchronized(lock) {
             val state = states[player]
+            val buttonsBefore = state.buttons
+            // B238: a write that changes the state is an input event for press timing, as the key and motion
+            // handlers' are (pressTiming null = today: nothing noted); a button newly down is a press
+            val changed = state.buttons != buttons || state.lx != lx || state.ly != ly || state.rx != rx ||
+                state.ry != ry || state.lt != lt.coerceIn(0, 255) || state.rt != rt.coerceIn(0, 255) ||
+                state.digitalLt || state.digitalRt || state.hatX != 0 || state.hatY != 0
             state.buttons = buttons
             state.lx = lx
             state.ly = ly
@@ -800,6 +807,10 @@ class NativeControllerSender(
             state.digitalRt = false
             state.hatX = 0
             state.hatY = 0
+            if (changed) {
+                pressTiming?.noteEvent(if (eventTimeMs >= 0L) eventTimeMs else System.nanoTime() / 1_000_000L,
+                                       (buttons and buttonsBefore.inv()) != 0)
+            }
         }
         return true
     }

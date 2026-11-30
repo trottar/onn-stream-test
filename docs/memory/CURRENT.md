@@ -63,6 +63,15 @@ the name out of `tools/e1_suite.py` `ADOPTED`. Each record names its exceptions;
 **The client.**
 - APK **`ca53df0d…` CONFIRMED** on the onn (HOME-12V, queue AH), pinned in the three places; `218d9a82…` (HOME-12U)
   in `home12v_previous/`. Not confirmed: `de6682db…`, `c801caab…`, `3f21e2c6…`.
+- **Installed where** (B239, 2026-11-30, from the records only, no adb; `handoffs/ONE_BUILD_TASK.md` replaces it with reads):
+
+  | device | build (sha256) | built from | versionName / Code | record |
+  |---|---|---|---|---|
+  | the onn | `ca53df0d…` CONFIRMED, pinned | `6595152b` | "1.0" / 1 | HOME-12V |
+  | the tablet | `0a631e79…` candidate (its run not recorded; its reports carry "ps2-swap1") | `45e8ec97` + the SWAP1 diff | "1.0" / 1 | G6-SWAP1, B236 |
+
+  From queue BY on, a build names itself (versionName the commit's short hash, versionCode the commit count), so the
+  next install on either device is a version-code upgrade and every way back to these two is a downgrade.
 - The twenty client properties are empty. Three devices are paired, with `identity_v2` on: the onn, the tablet
   (`dev-954a…`, the CONFIRMED APK unchanged) and a stale first tablet pairing (`dev-c320…`) awaiting removal.
 

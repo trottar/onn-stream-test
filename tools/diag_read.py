@@ -759,6 +759,9 @@ class Analysis:
             "silences_per_10min": round(m["silences"] / per10, 1) if per10 else None,
             "max_silence_ms": round(m["max_silence_ms"]), "underruns": m["underruns"], "starvation": m["starvation"],
             "rssi": m["rssi"],
+            # B238: the app's build and device from the session's own report (an older app's: no key, as before)
+            **{k: v for k, v in ((self.report_for(s) or {}).get("report") or {}).items()
+               if k in ("app_version", "device_class", "screen") and isinstance(v, str)},
         }
 
     # -- a client restart and its cause

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 
 from datetime import datetime, timezone
 from pathlib import Path
@@ -95,6 +96,35 @@ if (os.environ.get("PRIVYHUB_LOSS_GUARD") or "").strip():
         "loss_guard_frames_held",
     )
 
+# B238: the app's own build and device, sent by app builds from B238 on (an older app sends none: no key, as
+# today). Strings, each checked: a value that is not one of these shapes is dropped, never recorded.
+#   app_version   the commit's short hash, "+dirty" when the tree was not clean ("unknown" without git)
+#   device_class  "tv" (the leanback feature) or "handheld" (a touchscreen without it)
+#   screen        the game screen in use: "tv" (the TV screen) or "handheld" (the handheld screen)
+IDENTITY_FIELDS = (
+    "app_version",
+    "device_class",
+    "screen",
+)
+_VERSION_RE = re.compile(r"^(?:[0-9a-f]{7,40}(?:\+dirty)?|unknown)$")
+_IDENTITY_VALUES = {"device_class": ("tv", "handheld"), "screen": ("tv", "handheld")}
+
+
+def identity_values(get) -> dict[str, str]:
+    """B238: the identity fields present and well formed; `get(name)` is the query's value or ""."""
+    out: dict[str, str] = {}
+    for field in IDENTITY_FIELDS:
+        value = (get(field) or "").strip()
+        if not value:
+            continue
+        if field == "app_version":
+            if _VERSION_RE.match(value):
+                out[field] = value
+        elif value in _IDENTITY_VALUES[field]:
+            out[field] = value
+    return out
+
+
 # D-BASE-R5: the receiver's own cumulative counters, the same ones the
 # end-of-session report reads. Passed through unchanged — nothing here
 # derives, smooths or resets them, so a delta between any two heartbeats of
@@ -172,6 +202,11 @@ def append_native_stream_heartbeat(
             record[field] = values[field]
 
     for field in THERMAL_FIELDS:
+        if field in values:
+            record[field] = values[field]
+
+    # B238: the app's build and device (an older app sends none: no key)
+    for field in IDENTITY_FIELDS:
         if field in values:
             record[field] = values[field]
 

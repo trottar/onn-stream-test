@@ -15,6 +15,7 @@ For each play session in logs/session_review/sessions.jsonl with a raw copy (B23
   the ladder as the live hub's (remote: 4000-7000, the start rung the keeper recorded; LAN: 5000-7000 from 7000);
   guards all true; the clock the report's elapsed; every requested step applied at once (actuation_done ok).
 The flag-absent run is checked against the steps the hub really took (agreement reported).
+B237: every count again per device (the table's device_class: the onn "tv", the tablet "handheld", or not known).
 """
 from __future__ import annotations
 
@@ -169,17 +170,22 @@ def main(argv=None):
             by_end[t] = j.get("report") or {}
     lines, summary = [], {"sessions": 0, "with_samples": 0, "recorded_up": 0, "absent_up": 0, "agree": 0,
                           "on_up": 0, "blocked": 0, "lower_s": 0.0, "delays_s": [], "never": 0, "sessions_blocked": [], "stale_known_share": []}
+    by_dev = {}
     for r in play:
         p = os.path.join(REPO, "logs", "session_review", "raw", r["id"] + ".jsonl.gz")
         if not os.path.exists(p):
             continue
         summary["sessions"] += 1
+        dv = by_dev.setdefault(r.get("device_class"), {"sessions": 0, "with_samples": 0, "absent_up": 0, "on_up": 0,
+                                                       "blocked": 0, "sessions_blocked": 0, "lower_s": 0.0})
+        dv["sessions"] += 1
         with gzip.open(p, "rt") as fh:
             raw = [json.loads(l) for l in fh]
         samples, rec_steps = samples_of(raw)
         if not samples:
             continue
         summary["with_samples"] += 1
+        dv["with_samples"] += 1
         rep = report_for(r["end_utc"], by_end) or {}
         late = late_events(rep)
         start = ts(r["start_utc"])
@@ -208,6 +214,11 @@ def main(argv=None):
         blocked = [x for x in a_up if (x["elapsed_ms"], x["to"]) not in on_keys]
         low = lower_seconds(la, lo)
         summary["blocked"] += len(blocked)
+        dv["absent_up"] += len(a_up)
+        dv["on_up"] += len(o_up)
+        dv["blocked"] += len(blocked)
+        dv["lower_s"] += low
+        dv["sessions_blocked"] += 1 if blocked else 0
         # the i-th step up of each run, paired: a delay, or never taken in the session
         for i, x in enumerate(a_up):
             if (x["elapsed_ms"], x["to"]) in on_keys:
@@ -218,7 +229,7 @@ def main(argv=None):
                 summary["never"] += 1
         summary["lower_s"] += low
         if blocked:
-            summary["sessions_blocked"].append({"id": r["id"], "pads": r.get("pads_joined"), "path": r.get("path"),
+            summary["sessions_blocked"].append({"id": r["id"], "device": r.get("device_class"), "pads": r.get("pads_joined"), "path": r.get("path"),
                                                 "blocked": len(blocked), "steps_up_absent": len(a_up),
                                                 "seconds_a_rung_lower": round(low), "stale_known_share": round(known, 2),
                                                 "starved_windows": (st or {}).get("starved")})
@@ -250,11 +261,19 @@ def main(argv=None):
                max(summary["delays_s"], default=0), summary["never"]),
             "stale drops known on a median %.0f%% of reports (the rest before a decoder rebuild)"
             % (100 * sorted(ks)[len(ks) // 2] if ks else 0),
-            "sessions with a blocked step: %d" % len(summary["sessions_blocked"])]
-    rows = ["| session | pads | path | steps up (flag absent) | blocked | seconds a rung lower | starved windows | stale known |",
-            "|---|---|---|---|---|---|---|---|"]
+            "sessions with a blocked step: %d" % len(summary["sessions_blocked"]),
+            "", "By device (B237; the table's device_class):",
+            "| device | sessions with a raw copy | with ladder samples | steps up (flag absent) | steps up (flag on) | blocked | sessions with a blocked step | seconds a rung lower |",
+            "|---|---|---|---|---|---|---|---|"] + [
+            "| %s | %d | %d | %d | %d | %d | %d | %.0f |" % ({"tv": "the onn", "handheld": "the tablet"}.get(d, "not known"), v["sessions"],
+                                                        v["with_samples"], v["absent_up"], v["on_up"], v["blocked"],
+                                                        v["sessions_blocked"], v["lower_s"])
+            for d, v in sorted(by_dev.items(), key=lambda kv: (kv[0] is None, str(kv[0])))]
+    rows = ["| session | device | pads | path | steps up (flag absent) | blocked | seconds a rung lower | starved windows | stale known |",
+            "|---|---|---|---|---|---|---|---|---|"]
     for b in summary["sessions_blocked"]:
-        rows.append("| %s | %s | %s | %d | %d | %d | %s | %.0f%% |" % (b["id"], b["pads"], b["path"], b["steps_up_absent"],
+        rows.append("| %s | %s | %s | %s | %d | %d | %d | %s | %.0f%% |" % (b["id"], {"tv": "the onn", "handheld": "the tablet"}.get(b["device"], "not known"),
+                                                                    b["pads"], b["path"], b["steps_up_absent"],
                                                                     b["blocked"], b["seconds_a_rung_lower"],
                                                                     b["starved_windows"], 100 * b["stale_known_share"]))
     text = "\n".join(head + [""] + rows + lines)

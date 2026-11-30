@@ -1571,6 +1571,12 @@ open class NativeStreamActivity :
             "client_profiler_version",
             CLIENT_PROFILER_VERSION
         )
+        // B238: which build and which device (a class, never a serial), and the debug properties set
+        root.put("app_version", BuildIdentity.appVersion)
+        root.put("app_version_code", BuildIdentity.appVersionCode)
+        identityDeviceClass?.let { root.put("device_class", it) }
+        root.put("screen", gameScreen)
+        root.put("debug_properties", JSONObject(BuildIdentity.debugPropertiesFromSystem() as Map<*, *>))
         root.put(
             "duration_ms",
             durationMs
@@ -3027,6 +3033,8 @@ open class NativeStreamActivity :
                 // B41: the prompt's claims (null = today: nothing); B54: the joined count
                 // B67: no joined count between a start and its response (the last game's map: B64's stale row)
                 promptClaimsQuery() + promptJoinedQuery(playerPrompt?.joinedForHeartbeat()) +
+                // B238: which build, which device, which screen (an old hub drops the keys)
+                BuildIdentity.heartbeatQuery(BuildIdentity.appVersion, identityDeviceClass, gameScreen) +
                 // D-BASE-T1: the onn's own thermal state travels with the
                 // heartbeat, so a session that never posts a report still
                 // leaves a temperature trace on the host.
@@ -4762,6 +4770,11 @@ open class NativeStreamActivity :
     /** On the UI thread, at each gameplay release. */
     protected open fun onGameplayReleased() {}
     protected open fun putHandheldReport(report: JSONObject) {}
+
+    // B238: the game screen in use ("tv" here; the handheld screen overrides it), and the device's class from its
+    // features (leanback = "tv", a touchscreen without it = "handheld", else none). Reports and heartbeats only.
+    protected open val gameScreen: String get() = BuildIdentity.TV
+    private val identityDeviceClass: String? by lazy { BuildIdentity.deviceClassOf(packageManager) }
     // G6-SCREEN1 (H10, H11): each default is the code it replaced or nothing, as H1-H7.
     /** H10: the launched game's catalog `system` from the start reply (the session's thread). */
     protected open fun onGameSystem(system: String?) {}

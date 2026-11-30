@@ -164,8 +164,11 @@ class DiagnosticsActivity : AppCompatActivity() {
 
         val title =
             TextView(this).apply {
+                // B238: the build names itself (the commit's short hash; "+dirty" = built from an uncommitted tree)
                 text =
-                    "PrivyHub Diagnostics"
+                    "PrivyHub Diagnostics\nApp version " +
+                        com.safeiot.privyhub.streaming.BuildIdentity.appVersion +
+                        " (" + com.safeiot.privyhub.streaming.BuildIdentity.appVersionCode + ")"
 
                 textSize =
                     26f

@@ -2,7 +2,9 @@
 """B226 / B228 — one row per stream session, kept and added to; a standing review against the history.
 
   python3 tools/session_review.py ingest   [--table T] [--settle-min 10]
-  python3 tools/session_review.py report   [--table T]            (B227's tables, play sessions only)
+  python3 tools/session_review.py report   [--table T] [--device tv|handheld|all]   (B227's tables, play sessions only)
+  python3 tools/session_review.py add-device [--table T]          (B237, once: the device columns on every older row;
+                                                                   the old file set aside, never deleted)
   python3 tools/session_review.py minutes  <UTC start> [<UTC end>]  (minute by minute from the raw rows)
   python3 tools/session_review.py review   [--session ID] [--table T]
   python3 tools/session_review.py catchup  (daily: ingest then review each one added; see CATCHUP RULES)
@@ -24,6 +26,16 @@ THE PLAY RULE (every statistic uses played == "yes" only):
   played "no"   = anything else, with why: "launch only (no stream report: bench, solo-less test or launch check)",
                   "under 60 s", "no pad joined", "no pad input (unattended)".
   An absent field is None (empty), never guessed.
+
+THE DEVICE RULE (B237; every row's device_class "tv" / "handheld" / None, screen "tv" / "handheld" / None, and
+device_from saying which line of the rule gave them):
+  1. the client report's own device_class and screen (app builds with B238's fields): "report";
+  2. else the heartbeat rows' own device_class and screen (the same builds, a stream with no report): "heartbeat";
+  3. else, for every older report: a `handheld` block -> the tablet ("handheld") on the handheld screen;
+     else the decoder's name: OMX.Exynos... -> the tablet on the TV screen; c2.realtek... -> the onn ("tv") on the
+     TV screen: "rule: handheld block" / "rule: decoder name";
+  4. else (no report and no device field, or another decoder) None: "not known". Never guessed further.
+  A device is named by its class only, never a serial or a model string.
 """
 from __future__ import annotations
 
@@ -161,7 +173,9 @@ def ex_heartbeat(r):
             "rssi": r.get("link_rssi_dbm"), "tx": r.get("link_tx_mbps"), "upd": sum(upd) if isinstance(upd, list) else None,
             "joined": r.get("players_joined"), "pads": len(r["pad_slots"]) if isinstance(r.get("pad_slots"), list) else None,
             "rendered": r.get("rendered_frames"), "elapsed": r.get("elapsed_ms"), "age": r.get("last_output_age_ms"),
-            "au": r.get("audio_underruns"), "lost": r.get("lost_packets"), "fecrec": r.get("fec_recovered_packets")}
+            "au": r.get("audio_underruns"), "lost": r.get("lost_packets"), "fecrec": r.get("fec_recovered_packets"),
+            # B238: the app's own device fields (absent from older builds and older hubs: None)
+            "device_class": r.get("device_class"), "screen": r.get("screen"), "app_version": r.get("app_version")}
 
 
 def ex_host(r):
@@ -341,6 +355,32 @@ def press_fields(pt):
     return out
 
 
+DEVICE_CLASSES = ("tv", "handheld")
+SCREENS = ("tv", "handheld")
+DECODER_RULE = (("OMX.Exynos", "handheld", "tv"), ("c2.realtek", "tv", "tv"))   # (decoder name prefix, class, screen)
+DEVICE_NAME = {"tv": "the onn", "handheld": "the tablet", None: "device not known"}
+
+
+def device_fields(rep, hb=()):
+    """THE DEVICE RULE (the docstring): device_class, screen, device_from, app_version for one stream."""
+    rep = rep or {}
+    av = rep.get("app_version") if isinstance(rep.get("app_version"), str) else None
+    if rep.get("device_class") in DEVICE_CLASSES:
+        return {"device_class": rep["device_class"], "screen": rep.get("screen") if rep.get("screen") in SCREENS else None,
+                "device_from": "report", "app_version": av}
+    for _, r in hb:
+        if r.get("device_class") in DEVICE_CLASSES:
+            return {"device_class": r["device_class"], "screen": r.get("screen") if r.get("screen") in SCREENS else None,
+                    "device_from": "heartbeat", "app_version": av or r.get("app_version")}
+    if isinstance(rep.get("handheld"), dict):
+        return {"device_class": "handheld", "screen": "handheld", "device_from": "rule: handheld block", "app_version": av}
+    codec = str((rep.get("decoder") or {}).get("codec_name") or "")
+    for prefix, dc, sc in DECODER_RULE:
+        if codec.startswith(prefix):
+            return {"device_class": dc, "screen": sc, "device_from": "rule: decoder name", "app_version": av}
+    return {"device_class": None, "screen": None, "device_from": "not known", "app_version": av}
+
+
 def build_row(start, end, rep, host, keeper, wan, glog, hb, hs, fr, rec, gaps):
     length = end - start
     mins = length / 60.0 if length > 0 else None
@@ -422,6 +462,8 @@ def build_row(start, end, rep, host, keeper, wan, glog, hb, hs, fr, rec, gaps):
     row = {
         "schema": SCHEMA, "id": session_id(start, system), "start_utc": iso(start), "end_utc": iso(end),
         "length_s": round(length), "system": system, "pads_joined": pads,
+        # B237: the device (THE DEVICE RULE)
+        **device_fields(rep, hb),
         "pad_updates": pad_updates, "pad_motion_events": motion,
         "played": played, "played_why": why,
         "path": path, "profile": prof, "start_rung": (keeper or {}).get("start_rung"),
@@ -471,6 +513,7 @@ def launch_only_row(g):
     t0, last, system, players = g
     return {"schema": SCHEMA, "id": session_id(t0, "gc" if system == "gamecube" else system), "start_utc": iso(t0),
             "end_utc": iso(last), "length_s": round(last - t0), "system": system, "pads_joined": None,
+            "device_class": None, "screen": None, "device_from": "not known (launch only)", "app_version": None,
             "played": "no", "played_why": "launch only (no stream report: bench, solo-less test or launch check)",
             "sources": {"client_report": False, "game_log": True}}
 
@@ -595,10 +638,15 @@ def ingest(paths, settle_min=10.0, now=None, out=print):
 
 # ------------------------------------------------------------------------------------------------------ review
 def comparable(history, row, min_n=8):
-    same = [h for h in history if h.get("system") == row.get("system") and h.get("pads_joined") == row.get("pads_joined")]
+    """B237: like with like -- the play sessions of the same device class (None with None), then of those the same
+    system and pad count when there are min_n of them."""
+    dev = row.get("device_class")
+    pool = [h for h in history if h.get("device_class") == dev]
+    name = DEVICE_NAME.get(dev, str(dev))
+    same = [h for h in pool if h.get("system") == row.get("system") and h.get("pads_joined") == row.get("pads_joined")]
     if len(same) >= min_n:
-        return same, "same system and pad count"
-    return history, "all play sessions"
+        return same, "%s, same system and pad count" % name
+    return pool, "all play sessions of %s" % name
 
 
 def place(vals, x):
@@ -612,7 +660,8 @@ def plain_line(row, scores, basis):
     sysname = {"ps1": "PS1", "ps2": "PS2", "gc": "GameCube", "snes": "SNES", "n64": "N64"}.get(row.get("system"), str(row.get("system")))
     pads = row.get("pads_joined")
     pw = {1: "one pad", 2: "two pads", 3: "three pads", 4: "four pads"}.get(pads, "%s pads" % pads)
-    head = "%s, %s, %d min" % (sysname, pw, round((row.get("length_s") or 0) / 60))
+    head = "%s, %s, %s, %d min" % (DEVICE_NAME.get(row.get("device_class"), "device not known"), sysname, pw,
+                                   round((row.get("length_s") or 0) / 60))
     worst = sorted((s for s in scores if s["value"] is not None), key=lambda s: -s["better_share"])
     if not worst:
         return head + ": nothing measured to compare."
@@ -624,7 +673,8 @@ def plain_line(row, scores, basis):
     why = []
     up = row.get("rung_steps_up")
     if up and (row.get("stale_per_min") or 0) > 0:
-        why.append("the ladder climbed %d time%s while the onn dropped late frames" % (up, "" if up == 1 else "s"))
+        why.append("the ladder climbed %d time%s while %s dropped late frames" % (up, "" if up == 1 else "s",
+                                                                                DEVICE_NAME.get(row.get("device_class"), "the device")))
     if row.get("hub_sent_fps_p05") is not None and row["hub_sent_fps_p05"] < 55:
         why.append("the hub sent under 55 frames a second in its worst seconds")
     return head + ": " + verdict + ("; " + "; ".join(why) if why else "") + "."
@@ -669,7 +719,18 @@ def review(paths, session=None, out=print, write=True):
 
 
 def proposals(rows, min_each=5):
-    """Settings the record says would have helped, with the sessions that say so. Never applied."""
+    """Settings the record says would have helped, with the sessions that say so, made per device class (B237: a
+    proposal never mixes the onn's sessions with the tablet's). Never applied."""
+    out = []
+    for dev in sorted({r.get("device_class") for r in rows}, key=lambda d: (d is None, str(d))):
+        for p in proposals_one([r for r in rows if r.get("device_class") == dev], min_each):
+            p["device_class"] = dev
+            p["proposal"] = "%s: %s" % (DEVICE_NAME.get(dev, str(dev)), p["proposal"])
+            out.append(p)
+    return out
+
+
+def proposals_one(rows, min_each=5):
     out = []
     # 1. Rung steps up with lateness: sessions where the ladder climbed and stale drops rose vs sessions held.
     climbed = [r for r in rows if (r.get("rung_steps_up") or 0) > 0 and r.get("stale_per_min") is not None]
@@ -677,7 +738,7 @@ def proposals(rows, min_each=5):
     if len(climbed) >= min_each and len(held) >= min_each:
         a, b = med([r["stale_per_min"] for r in climbed]), med([r["stale_per_min"] for r in held])
         if a is not None and b is not None and a > 2 * max(b, 0.1):
-            out.append({"proposal": "cap the remote ladder lower or hold it while the onn drops late frames",
+            out.append({"proposal": "cap the remote ladder lower or hold it while the screen drops late frames",
                         "evidence": "late frames a minute, median %s where the ladder climbed (n=%d) vs %s where it did not (n=%d)" % (a, len(climbed), b, len(held)),
                         "sessions": [r["id"] for r in sorted(climbed, key=lambda r: -r["stale_per_min"])[:10]],
                         "status": "proposed, not adopted"})
@@ -877,6 +938,74 @@ def keep_raw(paths, now=None, out=print):
 
 
 
+# ------------------------------------------------------------------------------------- B237: the device, once
+SET_ASIDE = ".before_b237_set_aside"
+
+
+def add_device(paths, now=None, out=print):
+    """Once: the device columns (THE DEVICE RULE) on every row that has none, from the row's own client report
+    (matched on its start, +-1.5 s). The old file is first copied aside (never deleted, never overwritten); the new
+    table replaces the old in one rename, and only if the table did not change while this ran. Nothing while a session
+    is live or in the nightly window; ingest fills the columns from then on."""
+    import shutil
+    now = now or time.time()
+    if in_quiet_window(now) or live_now(paths, now):
+        out("add-device: a session is live or the nightly window is near; nothing done")
+        return None
+    aside = paths.table + SET_ASIDE
+    if os.path.exists(aside):
+        out("add-device: %s already exists (it ran once); nothing done" % os.path.basename(aside))
+        return None
+    if not os.path.exists(paths.table):
+        out("add-device: no table; nothing done")
+        return None
+    with open(paths.table, "rb") as fh:
+        before = fh.read()
+    rows = [json.loads(l) for l in before.decode().splitlines() if l.strip()]
+    reps = decoder_reports(paths)
+    import bisect
+    starts = [x[0] for x in reps]
+    counts = {}
+    for r in rows:
+        if "device_class" in r:
+            counts["kept"] = counts.get("kept", 0) + 1
+            continue
+        src = r.get("sources") or {}
+        rep = None
+        if src.get("client_report"):
+            t = ts(r.get("start_utc"))
+            i = bisect.bisect_left(starts, t - 1.5) if t is not None else len(starts)
+            best = None
+            for j in range(i, len(reps)):
+                if reps[j][0] > t + 1.5:
+                    break
+                if best is None or abs(reps[j][0] - t) < abs(reps[best][0] - t):
+                    best = j
+            rep = reps[best][2] if best is not None else None
+        if rep is None and str(r.get("played_why", "")).startswith("launch only"):
+            f = {"device_class": None, "screen": None, "device_from": "not known (launch only)", "app_version": None}
+        elif rep is None and src.get("client_report"):
+            f = {"device_class": None, "screen": None, "device_from": "not known (its report not found)", "app_version": None}
+        else:
+            f = device_fields(rep or {})
+        r.update(f)
+        k = "%s %s" % (f["device_from"], f["device_class"])
+        counts[k] = counts.get(k, 0) + 1
+    shutil.copy2(paths.table, aside)
+    tmp = paths.table + ".b237_new"
+    with open(tmp, "w") as fh:
+        for r in rows:
+            fh.write(json.dumps(r, sort_keys=True) + "\n")
+    with open(paths.table, "rb") as fh:
+        if fh.read() != before:
+            os.rename(tmp, tmp + "_not_used")
+            out("add-device: the table changed while this ran; nothing replaced (the copy aside and the unused file kept)")
+            return None
+    os.replace(tmp, paths.table)
+    out("add-device: %d rows; %s; the old table kept as %s" % (len(rows), json.dumps(counts, sort_keys=True), os.path.basename(aside)))
+    return counts
+
+
 def after_session(paths, environ=None, out=print, settle_min=2.5, now=None):
     env = os.environ if environ is None else environ
     if env.get(FLAG) != "1":
@@ -924,8 +1053,8 @@ def is_bad(r):
 
 
 BLAME_RULE = ("the hub if it sent under 58 fps in over 5 % of its seconds; else the link if loss after FEC >= 10 a "
-              "minute or round trip p50 >= 200 ms; else the onn if late frames >= 10 a minute or starved >= 0.10 "
-              "(frames that reached it and waited over 60 ms before the screen); else not known")
+              "minute or round trip p50 >= 200 ms; else the device (the onn or the tablet, B237) if late frames >= 10 a "
+              "minute or starved >= 0.10 (frames that reached it and waited over 60 ms before the screen); else not known")
 
 
 def blame(r):
@@ -934,12 +1063,16 @@ def blame(r):
     if (r.get("loss_post_fec_per_min") or 0) >= 10 or (r.get("rtt_p50_ms") or 0) >= 200:
         return "the link"
     if (r.get("stale_per_min") or 0) >= 10 or (r.get("starved_share") or 0) >= 0.10:
-        return "the onn"
+        return {"tv": "the onn", "handheld": "the tablet"}.get(r.get("device_class"), "the device (not known)")
     return "not known"
 
 
-def report(paths, out=print):
+def report(paths, out=print, device="all"):
     allrows = read_table(paths.table)
+    if device not in (None, "all"):
+        want = None if device == "none" else device
+        allrows = [r for r in allrows if r.get("device_class") == want]
+        out("device: %s (%s)" % (device, DEVICE_NAME.get(want, want)))
     rows = [r for r in allrows if r.get("played") == "yes"]
     why = {}
     for r in allrows:
@@ -947,6 +1080,8 @@ def report(paths, out=print):
     out("rows %d; play %d; by rule: %s" % (len(allrows), len(rows), json.dumps(why, sort_keys=True)))
     M = ["stale_per_min", "starved_share", "queue_max", "rtt_p50_ms", "rtt_p95_ms", "loss_post_fec_per_min",
          "audio_underruns_per_10min", "pauses_per_10min"]
+    table(rows, lambda r: "%s / %s screen (%s)" % (DEVICE_NAME.get(r.get("device_class")), r.get("screen"), r.get("device_from")),
+          M[:3], "By device (THE DEVICE RULE; device_from says which line gave it)", out)
     table(rows, week_of, M, "By week (play sessions)", out)
     table(rows, lambda r: r.get("system"), M[:3] + ["pauses_per_10min"], "By system", out)
     table(rows, lambda r: r.get("pads_joined"), M[:3] + ["pauses_per_10min"], "By pads joined", out)
@@ -970,6 +1105,10 @@ def report(paths, out=print):
           "Away from home only, by the highest rung reached", out)
     table([r for r in rows if str(r.get("path")).startswith("remote")], week_of, M[:5], "Away from home only, by week", out)
     table([r for r in rows if r.get("path") == "lan"], week_of, M[:3], "At home only, by week", out)
+    # B237: do late frames go with the rung? home (always 7000) against away by the highest rung, the same pads
+    table(rows, lambda r: "%s pads, %s, top %s" % (r.get("pads_joined"), "home" if r.get("path") == "lan" else r.get("path"),
+                                                    r.get("top_rung")),
+          M[:3], "By pads, path and the highest rung together (does lateness go with the rung?)", out)
     # bad against good
     bad = [r for r in rows if is_bad(r)]
     out("\n### Bad sessions (%s): %d of %d play sessions" % (BAD_RULE, len(bad), len(rows)))
@@ -1013,7 +1152,7 @@ def report(paths, out=print):
     out("\n### Whose lateness: %s" % BLAME_RULE)
     out("| whose | bad sessions | of them 5 min or more |")
     out("|---|---|---|")
-    for k in ("the hub", "the link", "the onn", "not known"):
+    for k in ("the hub", "the link", "the onn", "the tablet", "the device (not known)", "not known"):
         bs = [r for r in bad if blame(r) == k]
         out("| %s | %d | %d |" % (k, len(bs), sum(1 for r in bs if (r.get("length_s") or 0) >= 300)))
     # sessions the rule cannot classify (before 2026-11-03): not in any statistic above
@@ -1067,7 +1206,8 @@ def minutes(paths, a, b, out=print):
 # --------------------------------------------------------------------------------------------------------- cli
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("cmd", choices=["ingest", "report", "minutes", "review", "catchup", "after-session"])
+    ap.add_argument("cmd", choices=["ingest", "report", "minutes", "review", "catchup", "after-session", "add-device"])
+    ap.add_argument("--device", default="all", choices=["all", "tv", "handheld", "none"])
     ap.add_argument("args", nargs="*")
     ap.add_argument("--table")
     ap.add_argument("--diag")
@@ -1079,7 +1219,9 @@ def main(argv=None):
     if a.cmd == "ingest":
         ingest(paths, settle_min=a.settle_min)
     elif a.cmd == "report":
-        report(paths)
+        report(paths, device=a.device)
+    elif a.cmd == "add-device":
+        add_device(paths)
     elif a.cmd == "minutes":
         t0 = ts(a.args[0])
         t1 = ts(a.args[1]) if len(a.args) > 1 else t0 + 3600

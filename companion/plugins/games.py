@@ -4081,6 +4081,9 @@ class GamesPlugin:
                 raise ValueError(
                     "Missing native stream heartbeat fields"
                 )
+            # B238: the app's build and device, each checked (an older app sends none: no key, as today)
+            from games.native_stream_heartbeat import identity_values as _identity_values
+            values.update(_identity_values(lambda k: self._first(query, k) if k in query else ""))
             # B49: every heartbeat row of a PS2 session says so (absent: never set)
             if _ps2_session is not None and _ps2_session.active(self._emulator):
                 values["ps2_mode"] = True

@@ -212,6 +212,9 @@ class HandheldStreamActivity : NativeStreamActivity() {
         super.onDestroy()
     }
 
+    // B238: the reports' and heartbeats' `screen`
+    override val gameScreen: String get() = BuildIdentity.HANDHELD
+
     override fun putHandheldReport(report: JSONObject) {
         val w = frame?.width ?: 0
         val h = frame?.height ?: 0
@@ -302,7 +305,9 @@ class HandheldStreamActivity : NativeStreamActivity() {
         if (joinSuppressed.isNotEmpty()) joinSuppressed.retainAll(held)
         val sent = if (joinSuppressed.isEmpty()) out else pad.output(joinSuppressed)
         val o = if (gameplayLive) sent else TouchPadState.Output()
-        if (sender.writePlayerState(slot, o.buttons, o.lx, o.ly, o.rx, o.ry, o.lt, o.rt)) touchWrites.incrementAndGet()
+        // B238: the touch event's own time for press timing (-1 = not a touch: the sender takes its clock)
+        val evMs = padView?.takeEventTime() ?: -1L
+        if (sender.writePlayerState(slot, o.buttons, o.lx, o.ly, o.rx, o.ry, o.lt, o.rt, evMs)) touchWrites.incrementAndGet()
     }
 
     private val tick = object : Runnable {
@@ -513,8 +518,18 @@ class HandheldStreamActivity : NativeStreamActivity() {
 
         private fun glyph(g: String, fallback: String): String = if (label.hasGlyph(g)) g else fallback
 
+        // B238: the newest touch event's time (uptime ms), taken once by the write it caused
+        @Volatile private var lastEventTimeMs = -1L
+
+        fun takeEventTime(): Long {
+            val t = lastEventTimeMs
+            lastEventTimeMs = -1L
+            return t
+        }
+
         override fun onTouchEvent(event: MotionEvent): Boolean {
             onEvent()
+            lastEventTimeMs = event.eventTime
             val i = event.actionIndex
             val out = when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN ->
