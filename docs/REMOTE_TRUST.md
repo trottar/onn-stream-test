@@ -1,6 +1,6 @@
 # PrivyHub remote trust (G0)
 
-> **Superseded (2026-11-03):** the status below is G0's (2026-10-15). Since then G-A1 … G-A10, G-A13 (host), G-A14 (PS2), G-A15 (N64, 2026-11-08) and G-A16 (GameCube, 2026-11-09) adopted lines: the adopted environ is eighteen lines (seventeen until G-A16) (`tools/e1_suite.py` `ADOPTED`), §4-§6 and §8 are in force, and §8a-§19 record each adoption with its off switch (G-A6 shelved, G-A8 never applied) — see docs/memory/CURRENT.md.
+> **Superseded (2026-11-03):** the status below is G0's (2026-10-15). Since then G-A1 … G-A10, G-A13 (host), G-A14 (PS2), G-A15 (N64, 2026-11-08) and G-A16 (GameCube, 2026-11-09) adopted lines: the adopted environ is eighteen lines (seventeen until G-A16), nineteen since the step hold (B233, 2026-11-29) (`tools/e1_suite.py` `ADOPTED`), §4-§6 and §8 are in force, and §8a-§19 record each adoption with its off switch (G-A6 shelved, G-A8 never applied) — see docs/memory/CURRENT.md.
 
 **Status: G0 written 2026-10-15 (G1-S1).** Every statement is either
 quoted from `docs/ROADMAP.md` (marked **[ROADMAP §…]**) or marked

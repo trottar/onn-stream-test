@@ -13,7 +13,7 @@ Headings are fixed by `tools/check_memory_health.py`; do not rename. The history
 
 **Phase H CLOSED at its checkpoint 2026-11-09** on the user's "Close H" (`evidence/H5_CHECKPOINT_2026-11-09.md`).
 **H6 (feature parity) OPEN**: the first parity queue met (B76-B81, B84-B92; HOME-12V); its rest on the user's pick. The G track CLOSED (G9, 2026-11-07). Phase E stays ACTIVE (E1 FROZEN,
-E2 MEASURED, E3 / E4 CLOSED). The adopted environ is **EIGHTEEN lines**. APK **`ca53df0d…` CONFIRMED**.
+E2 MEASURED, E3 / E4 CLOSED). The adopted environ is **NINETEEN lines** (the step hold, 2026-11-29). APK **`ca53df0d…` CONFIRMED**.
 **H7 (PrivyParty) OPEN**: hub side since 2026-11-11; PC side in a separate repo (`docs/ROADMAP.md` §H7, §PrivyParty).
 **G6 (the tablet handheld) OPEN** 2026-11-19 at secondary priority: G6-S1 met (`architecture/G6_HANDHELD_PLAN_2026-11-19.md`).
 
@@ -27,8 +27,8 @@ E2 MEASURED, E3 / E4 CLOSED). The adopted environ is **EIGHTEEN lines**. APK **`
 
 ## Verified State
 
-**The eighteen adopted lines.** Each one is its own drop-in under
-`~/.config/systemd/user/privyhub-companion.service.d/`. `tools/e1_suite.py` `ADOPTED` lists the same eighteen, and
+**The nineteen adopted lines.** Each one is its own drop-in under
+`~/.config/systemd/user/privyhub-companion.service.d/`. `tools/e1_suite.py` `ADOPTED` lists the same nineteen, and
 `e3_state.py --check` reads them back.
 
 | # | Line | Drop-in | Gate (record) |

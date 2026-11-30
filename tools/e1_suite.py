@@ -173,8 +173,13 @@ N64 = "PRIVYHUB_N64=1"
 # -- the user's "Yes keep" -- through its own drop-in (gamecube.conf); the adopted environ is exactly these eighteen
 # names
 GAMECUBE = "PRIVYHUB_GAMECUBE=1"
+# B233 (adopted 2026-11-29, the user's "Yes let's put on"; session A, ADOPT_STEP_HOLD_2026-11-29.md): the step hold --
+# no bitrate step up while a starved window (wan_telemetry's window test) lies in the last 180 s; a step down is never
+# blocked -- through its own drop-in (step-hold.conf); the adopted environ is exactly these nineteen names
+STEP_HOLD = "PRIVYHUB_STEP_HOLD_STARVED=1"
 ADOPTED = sorted([LIVE, INDEX, SNES_CORE, RECOVERY, SNES_CAPTURE, OVERLAY, IDENTITY, AUDIO_CODEC, LINK_REPORT,
-                  LINK_RECOVERY, RESTART_FAST, RESTART_FAST_UNLOCK, REMOTE, STEP_IN_PLACE, VOD_LOG, PS2, N64, GAMECUBE])
+                  LINK_RECOVERY, RESTART_FAST, RESTART_FAST_UNLOCK, REMOTE, STEP_IN_PLACE, VOD_LOG, PS2, N64, GAMECUBE,
+                  STEP_HOLD])
 FLAG_NAMES = ["PRIVYHUB_ADAPTIVE_BITRATE_INJECT", "PRIVYHUB_ADAPTIVE_BITRATE_TOP", "PRIVYHUB_PS1_LOOK",
               "PRIVYHUB_NATIVE_PROFILE_ID", "PRIVYHUB_FEC_SCHEME"]
 RA_CFG = Path.home() / ".config/retroarch/config"
@@ -1084,13 +1089,14 @@ def preflight() -> dict:
          "drop_in_ps2": f"Environment={PS2}" in sh(["systemctl", "--user", "cat", UNIT]),
          "drop_in_n64": f"Environment={N64}" in sh(["systemctl", "--user", "cat", UNIT]),
          "drop_in_gamecube": f"Environment={GAMECUBE}" in sh(["systemctl", "--user", "cat", UNIT]),
+         "drop_in_step_hold": f"Environment={STEP_HOLD}" in sh(["systemctl", "--user", "cat", UNIT]),
          "e3_dropin_absent": not DROPIN.exists(), "e4_constraint_absent": not E4_DROPIN.exists()}
     d["ok"] = (d["manager"] == [] and d["environ"] == ADOPTED and d["adb"] and d["drop_in_live"] and d["drop_in_index"]
                and d["drop_in_snes_core"] and d["drop_in_recovery"] and d["drop_in_snes_capture"] and d["drop_in_overlay"]
                and d["drop_in_identity"] and d["drop_in_audio_codec"] and d["drop_in_link_report"]
                and d["drop_in_link_recovery"] and d["drop_in_restart_fast"] and d["drop_in_restart_fast_unlock"]
                and d["drop_in_remote"] and d["drop_in_step_in_place"] and d["drop_in_vod_log"] and d["drop_in_ps2"] and d["drop_in_n64"]
-               and d["drop_in_gamecube"]
+               and d["drop_in_gamecube"] and d["drop_in_step_hold"]
                and d["e3_dropin_absent"] and d["e4_constraint_absent"])
     return d
 
