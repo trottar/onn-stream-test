@@ -63,15 +63,19 @@ the name out of `tools/e1_suite.py` `ADOPTED`. Each record names its exceptions;
 **The client.**
 - APK **`ca53df0d…` CONFIRMED** on the onn (HOME-12V, queue AH), pinned in the three places; `218d9a82…` (HOME-12U)
   in `home12v_previous/`. Not confirmed: `de6682db…`, `c801caab…`, `3f21e2c6…`.
-- **Installed where** (ONE_BUILD, 2026-11-30, read on the devices; `evidence/ONE_BUILD_2026-11-30.md`):
+- **Installed where** (ONE_BUILD and ONN_GUARD, 2026-11-30, read on the devices; `evidence/ONE_BUILD_2026-11-30.md`, `evidence/ONN_GUARD_2026-11-30.md`):
 
   | device | before | after | confirmed by | way-back file |
   |---|---|---|---|---|
-  | the onn | `ca53df0d…` CONFIRMED, pinned (1.0 / 1) | `ca53df0d…` (C tried 02:00-02:16Z, NOT CONFIRMED: O2) | HOME-12V; read back over adb 02:16Z | `PrivyHub/app/build/one_build_previous/onn_ca53df0d_app-debug.apk` |
+  | the onn | `ca53df0d…` CONFIRMED, pinned (1.0 / 1) | `ca53df0d…` (C tried 02:00-02:16Z, NOT CONFIRMED: O2; D `e74c1ade…` (2cf187c6 / 360) tried 07:32-07:43Z, not confirmed: the guard not the cause, §4 not run) | HOME-12V; read back over adb 07:47Z | `PrivyHub/app/build/one_build_previous/onn_ca53df0d_app-debug.apk` |
   | the tablet | `0a631e79…` candidate (1.0 / 1) | **C `7e244f82…`** (60cfd801 / 357) | its 01:55Z report (`app_version` 60cfd801); c1–c14 13 met, c4 not (292 ms), kept on the user's "Keep" | `…/one_build_previous/tablet_0a631e79_app-debug.apk` (by uninstall + re-pair only) |
 
   From queue BY on, a build names itself (versionName the commit's short hash, versionCode the commit count), so the
   next install on either device is a version-code upgrade and every way back to these two is a downgrade.
+- **The hub's two measuring switches are ON, kept on the user's word (ONN_GUARD, 2026-11-30):** `shown-pace.conf`
+  (`PRIVYHUB_SHOWN_PACE=1`) and `press-timing.conf` (`PRIVYHUB_PRESS_TIMING=1`): 21 companion lines, not adopted
+  (`e1_suite` `ADOPTED` 19, so its preflight reads them as extra). Off: move both to `~/privyhub_dropins_off/`,
+  daemon-reload, one restart with no game running.
 - The twenty client properties are empty. Three devices are paired, with `identity_v2` on: the onn, the tablet
   (`dev-954a…`, the CONFIRMED APK unchanged) and a stale first tablet pairing (`dev-c320…`) awaiting removal.
 
