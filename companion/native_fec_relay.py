@@ -91,6 +91,12 @@ FRAME_BUCKET_SECONDS = 1_800
 # twice D-BASE-P3's measured mean frame of 15.85 packets; 80 is where P3's
 # 8 ms pacing budget has already given up (it clamps above 53 at 150 us).
 FRAME_LARGE_PACKETS = 40
+
+# B240 / B243: PRIVYHUB_SHOWN_PACE=1 adds `small_frames` to each 1-s frame-size row: the frames encoded under
+# SMALL_FRAME_BYTES, what a picture that did not change encodes to (an all-skip P frame; a near-still scene can be as
+# small, so it is a sign, not a proof). Absent = today: no key, every row byte for byte as before.
+SHOWN_PACE = (os.environ.get("PRIVYHUB_SHOWN_PACE") or "").strip() == "1"
+SMALL_FRAME_BYTES = 400
 FRAME_HUGE_PACKETS = 80
 
 # Packets-per-frame histogram, so p50/p90/p99 are exact over a whole
@@ -714,6 +720,8 @@ class NativeVideoFecRelay:
                 "max_bytes_at_utc": None,
                 "frames_over_cap": 0,
             }
+            if SHOWN_PACE:
+                bucket["small_frames"] = 0
             self._frame_bucket = bucket
 
         bucket["frames"] += 1
@@ -739,6 +747,9 @@ class NativeVideoFecRelay:
         if packets >= FRAME_HUGE_PACKETS:
             bucket["frames_ge_80"] += 1
             self._frames_huge += 1
+
+        if SHOWN_PACE and payload_bytes < SMALL_FRAME_BYTES:
+            bucket["small_frames"] += 1
 
         if not marked:
             bucket["unmarked_frames"] += 1

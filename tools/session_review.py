@@ -63,6 +63,9 @@ MEASURES = [
     ("loss_post_fec_per_min", "loss after FEC a minute"),
     ("audio_underruns_per_10min", "audio underruns per 10 min"),
     ("pauses_per_10min", "pauses per 10 min"),
+    # B243 (empty unless debug.privyhub.shown_pace=1 on the app / PRIVYHUB_SHOWN_PACE=1 on the hub): skipped when empty
+    ("shown_missed_per_min", "refreshes missed a minute (frames shown)"),
+    ("hub_small_frames_per_min", "unchanged-looking frames a minute (the hub)"),
 ]
 CORE_SYSTEM = {"pcsx2": "ps2", "dolphin": "gc", "snes9x": "snes", "beetle-psx-hw": "ps1", "n64": "n64", "bsnes": "snes", "mupen64plus_next": "n64",
                "parallel_n64": "n64", "mednafen_psx_hw": "ps1", "mednafen_psx": "ps1", "swanstation": "ps1",
@@ -191,7 +194,8 @@ def ex_host(r):
 
 
 def ex_frames(r):
-    return {"_k": None, "frames": r.get("frames"), "over": r.get("frames_over_cap")}
+    return {"_k": None, "frames": r.get("frames"), "over": r.get("frames_over_cap"),
+            "small": r.get("small_frames")}       # B243: PRIVYHUB_SHOWN_PACE=1 only (absent: None)
 
 
 def ex_recovery(r):
@@ -381,6 +385,22 @@ def device_fields(rep, hb=()):
     return {"device_class": None, "screen": None, "device_from": "not known", "app_version": av}
 
 
+def shown_fields(rep, fr, mins):
+    """B243: the client's frames shown (report `shown_pace`) and the hub's small frames (frame-size rows'
+    `small_frames`); every field None when absent."""
+    sp = rep.get("shown_pace") if isinstance(rep.get("shown_pace"), dict) else {}
+    hist = sp.get("hist") if isinstance(sp.get("hist"), list) and len(sp.get("hist")) == 5 else None
+    small = [r["small"] for _, r in fr if isinstance(r.get("small"), int)]
+    return {
+        "shown_hist": hist,
+        "shown_over_50_share": rnd((hist[3] + hist[4]) / sum(hist), 4) if hist and sum(hist) else None,
+        "shown_missed_per_min": rnd(sp["refreshes_missed"] / mins, 2) if isinstance(sp.get("refreshes_missed"), (int, float)) and mins else None,
+        "shown_max_gap_ms": sp.get("max_gap_ms"),
+        "hub_small_frames_per_min": rnd(sum(small) / mins, 2) if small and mins else None,
+        "hub_small_frames_max_per_s": max(small) if small else None,
+    }
+
+
 def build_row(start, end, rep, host, keeper, wan, glog, hb, hs, fr, rec, gaps):
     length = end - start
     mins = length / 60.0 if length > 0 else None
@@ -502,6 +522,8 @@ def build_row(start, end, rep, host, keeper, wan, glog, hb, hs, fr, rec, gaps):
         "keeper_rssi": (keeper or {}).get("rssi"),
         # B234: the client report's press timing (debug.privyhub.press_timing=1 with PRIVYHUB_PRESS_TIMING=1); empty when absent
         **press_fields(rep.get("press_timing")),
+        # B243: what the eye sees, when measured (empty otherwise)
+        **shown_fields(rep, fr, mins),
         "sources": {"client_report": True, "keeper_row": bool(keeper), "wan_row": bool(wan), "game_log": bool(glog),
                     "heartbeat_rows": len(hb), "host_samples": len(hs), "frame_rows": len(fr), "recovery_rows": len(rec),
                     "ctrl_gap_rows": len(gaps)},

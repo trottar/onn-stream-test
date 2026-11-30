@@ -125,6 +125,29 @@ def identity_values(get) -> dict[str, str]:
     return out
 
 
+# B243: the client's frames shown in this heartbeat's window (debug.privyhub.shown_pace=1), kept only with
+# PRIVYHUB_SHOWN_PACE=1. Absent = today: None, nothing recorded.
+#   shown_hist    five counts of the time between frames shown: up to 20, 20-33, 33-50, 50-100, over 100 ms
+#   shown_missed  display refreshes passed with no new frame (each gap's whole periods beyond the first)
+SHOWN_PACE = (os.environ.get("PRIVYHUB_SHOWN_PACE") or "").strip() == "1"
+
+
+def shown_pace_values(get) -> dict[str, Any]:
+    """B243: shown_hist (five ints >= 0) and shown_missed (an int >= 0) when well formed; else nothing."""
+    out: dict[str, Any] = {}
+    if not SHOWN_PACE:
+        return out
+    hist = (get("shown_hist") or "").strip()
+    if hist:
+        parts = hist.split(",")
+        if len(parts) == 5 and all(p.isdigit() and len(p) <= 9 for p in parts):
+            out["shown_hist"] = [int(p) for p in parts]
+    missed = (get("shown_missed") or "").strip()
+    if missed.isdigit() and len(missed) <= 9:
+        out["shown_missed"] = int(missed)
+    return out
+
+
 # D-BASE-R5: the receiver's own cumulative counters, the same ones the
 # end-of-session report reads. Passed through unchanged — nothing here
 # derives, smooths or resets them, so a delta between any two heartbeats of
@@ -207,6 +230,11 @@ def append_native_stream_heartbeat(
 
     # B238: the app's build and device (an older app sends none: no key)
     for field in IDENTITY_FIELDS:
+        if field in values:
+            record[field] = values[field]
+
+    # B243: the frames shown in the window (only with the flag: shown_pace_values gives nothing without it)
+    for field in ("shown_hist", "shown_missed"):
         if field in values:
             record[field] = values[field]
 

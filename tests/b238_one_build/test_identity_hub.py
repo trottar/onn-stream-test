@@ -25,6 +25,8 @@ sys.path.insert(0, str(ROOT / "companion"))
 from games import native_stream_heartbeat as nsh  # noqa: E402
 
 OLD_APP = "sequence={}&interval_ms=2000&last_output_age_ms=16&rendered_frames=600&queued_frames=0&rx_packets=900&elapsed_ms=10000"
+# the hub and table before B238 (BZ: HEAD has B238 since queue BY's commit, so "old" is pinned to its parent)
+PRE_B238 = "8d2d101f"
 NEW_APP = OLD_APP + "&app_version=0123abcd%2Bdirty&device_class=handheld&screen=handheld"
 IDENT = ("app_version", "device_class", "screen")
 
@@ -33,7 +35,7 @@ def head_companion(dest):
     """HEAD's companion tree, from git (git archive), into dest."""
     tar = Path(dest) / "head.tar"
     with open(tar, "wb") as fh:
-        subprocess.run(["git", "-C", str(ROOT), "archive", "HEAD", "companion"], stdout=fh, check=True)
+        subprocess.run(["git", "-C", str(ROOT), "archive", PRE_B238, "companion"], stdout=fh, check=True)
     with tarfile.open(tar) as t:
         t.extractall(dest, filter="data")
     return Path(dest) / "companion"
@@ -136,7 +138,7 @@ class OldTable(unittest.TestCase):
     def test_head_and_this_table_read_a_new_report(self):
         import importlib.util
         with tempfile.TemporaryDirectory() as td:
-            src = subprocess.run(["git", "-C", str(ROOT), "show", "HEAD:tools/session_review.py"], capture_output=True,
+            src = subprocess.run(["git", "-C", str(ROOT), "show", PRE_B238 + ":tools/session_review.py"], capture_output=True,
                                  text=True, check=True).stdout
             (Path(td) / "head_sr.py").write_text(src)
             spec = importlib.util.spec_from_file_location("head_sr", Path(td) / "head_sr.py")

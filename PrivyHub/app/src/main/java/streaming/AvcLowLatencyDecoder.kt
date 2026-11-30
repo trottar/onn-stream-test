@@ -71,6 +71,10 @@ class AvcLowLatencyDecoder(
     @Volatile
     var onRendered: ((Long, Long) -> Unit)? = null
 
+    // B243: the shown-pace hook (the release time, System.nanoTime); null = today
+    @Volatile
+    var onShown: ((Long) -> Unit)? = null
+
     companion object {
         private const val INPUT_QUEUE_CAPACITY = 4
         private const val SLOW_EVENT_THRESHOLD_MS = 50L
@@ -896,6 +900,8 @@ class AvcLowLatencyDecoder(
                     )
                     // B234: this frame went to the screen now (null = today)
                     onRendered?.invoke(info.presentationTimeUs, System.nanoTime() / 1000L)
+                    // B243: the time between frames shown (null = today)
+                    onShown?.invoke(System.nanoTime())
 
                     if (plausibleTimestamp) {
                         recordRxToOutput(latencyMs)

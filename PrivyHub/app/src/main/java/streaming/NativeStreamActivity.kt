@@ -826,6 +826,8 @@ open class NativeStreamActivity :
                                 ).also { d ->
                                     // B234: the render hook (null = today)
                                     pressTiming?.let { pt -> d.onRendered = { p, s -> pt.onRendered(p, s) } }
+                                    // B243: the shown-pace hook (null = today)
+                                    shownPace?.let { sp -> d.onShown = { t -> sp.onShown(t) } }
                                 }
 
                             runOnUiThread {
@@ -2540,6 +2542,9 @@ open class NativeStreamActivity :
             root.put("restart_fast_gate_last_reset", r.gateLastReset)
         }
 
+        // B243: the time between frames shown (null = today: no key)
+        shownPace?.let { sp -> root.put("shown_pace", sp.report()) }
+
         // B234: press timing (null = today: no key)
         pressTiming?.let { pt ->
             pt.controlRoundTripMs = clientHealthControlRoundTripMs
@@ -2823,6 +2828,9 @@ open class NativeStreamActivity :
     private val lossGuard: LossGuard? by lazy { LossGuardFlag.fromSystem()?.let { LossGuard(it) } }
     // B234: debug.privyhub.press_timing=1 (absent = today: null, no stamp, no hook, no report key)
     private val pressTiming: PressTiming? by lazy { PressTiming.fromSystem() }
+    // B243: debug.privyhub.shown_pace=1 (absent = today: null, no hook, no report key, no heartbeat field)
+    @Suppress("DEPRECATION")
+    private val shownPace: ShownPace? by lazy { ShownPace.fromSystem { windowManager.defaultDisplay.refreshRate } }
 
     // B5: the stream's Wi-Fi lock, only with debug.privyhub.wifi_lock=<low_latency|high_perf> (null = today).
     private val streamWifiLock: StreamWifiLock? by lazy { StreamWifiLock.fromSystem(this) }
@@ -3035,6 +3043,8 @@ open class NativeStreamActivity :
                 promptClaimsQuery() + promptJoinedQuery(playerPrompt?.joinedForHeartbeat()) +
                 // B238: which build, which device, which screen (an old hub drops the keys)
                 BuildIdentity.heartbeatQuery(BuildIdentity.appVersion, identityDeviceClass, gameScreen) +
+                // B243: the frames shown in this window (null = today: nothing)
+                (shownPace?.heartbeatQuery() ?: "") +
                 // D-BASE-T1: the onn's own thermal state travels with the
                 // heartbeat, so a session that never posts a report still
                 // leaves a temperature trace on the host.
@@ -4589,6 +4599,8 @@ open class NativeStreamActivity :
                     ).also { d ->
                         // B234: the render hook on the rebuilt decoder too (null = today)
                         pressTiming?.let { pt -> d.onRendered = { p, s -> pt.onRendered(p, s) } }
+                        // B243: the shown-pace hook on the rebuilt decoder too (null = today)
+                        shownPace?.let { sp -> d.onShown = { t -> sp.onShown(t) } }
                     }
                 surfaceHold?.onDecoderBuilt()
             } catch (error: Exception) {
