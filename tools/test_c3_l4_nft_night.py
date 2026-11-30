@@ -268,7 +268,7 @@ class AdoptedApk(unittest.TestCase):
 
     def test_the_preflight_expects_the_home12v_queue_ah_apk(self):
         self.assertEqual(h.ADOPTED_APK_SHA256,
-                         "ca53df0dac787607af749492393b5f343e3df775cd4581d44342a1a81ecd590d")
+                         "e74c1ade70d03545d780fac1f2b032a231a14baadc5cc5aee247eb4054758f0b")
 
 
 

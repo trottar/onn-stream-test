@@ -139,7 +139,9 @@ PKG = "com.safeiot.privyhub"
 # (kept at PrivyHub/app/build/home12u_previous/app-debug.apk).
 # HOME-12V (CONFIRMED 2026-11-11): queue AH's APK replaced HOME-12U's 218d9a82d564e0d63e8bc6cd5b8e9de95bddb033e8f6d0635dd870e19f62cd53
 # (kept at PrivyHub/app/build/home12v_previous/app-debug.apk).
-ADOPTED_APK_SHA256 = "ca53df0dac787607af749492393b5f343e3df775cd4581d44342a1a81ecd590d"
+# ONN_D_ADOPTED (2026-11-30, adopted on the user's word; O2's length not met, the user: about the same): the one
+# build D (2cf187c6 / 360) replaced HOME-12V's ca53df0d... (kept at PrivyHub/app/build/one_build_previous/)
+ADOPTED_APK_SHA256 = "e74c1ade70d03545d780fac1f2b032a231a14baadc5cc5aee247eb4054758f0b"
 REFERENCE_PROFILE = "native_game_720p60_reference"
 MODE_ENV = "PRIVYHUB_ADAPTIVE_BITRATE_MODE"
 # C3-L4-D1 (2026-10-01): live is the companion's default through the systemd drop-in

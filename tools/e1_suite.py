@@ -103,7 +103,9 @@ PKG = "com.safeiot.privyhub"
 # HOME-12V (installed 2026-11-11, CONFIRMED 2026-11-11): queue AH's APK (queue AG's + B92 the changed rows yellow in the
 # mapping list); C58 met with every property empty (twenty); the previous CONFIRMED APK was 218d9a82... (HOME-12U), kept
 # at home12v_previous/
-EXPECT_APK = "ca53df0dac787607af749492393b5f343e3df775cd4581d44342a1a81ecd590d"
+# ONN_D_ADOPTED (2026-11-30, adopted on the user's word; O2's length not met, the user: about the same): the one
+# build D (2cf187c6 / 360) replaced HOME-12V's ca53df0d... (kept at PrivyHub/app/build/one_build_previous/)
+EXPECT_APK = "e74c1ade70d03545d780fac1f2b032a231a14baadc5cc5aee247eb4054758f0b"
 LIVE = "PRIVYHUB_ADAPTIVE_BITRATE_MODE=live"
 # E3-S6A (adopted 2026-10-07): the cached guide index through its own drop-in, epg-index.conf; the adopted environ
 # is exactly these two names, at every precondition and teardown
