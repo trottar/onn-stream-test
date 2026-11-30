@@ -13,7 +13,7 @@ Headings are fixed by `tools/check_memory_health.py`; do not rename. The history
 
 **Phase H CLOSED at its checkpoint 2026-11-09** on the user's "Close H" (`evidence/H5_CHECKPOINT_2026-11-09.md`).
 **H6 (feature parity) OPEN**: the first parity queue met (B76-B81, B84-B92; HOME-12V); its rest on the user's pick. The G track CLOSED (G9, 2026-11-07). Phase E stays ACTIVE (E1 FROZEN,
-E2 MEASURED, E3 / E4 CLOSED). The adopted environ is **TWENTY-ONE lines** (the two measuring switches, 2026-11-30). APK **D `e74c1ade…`** on the onn, adopted on the user's word 2026-11-30.
+E2 MEASURED, E3 / E4 CLOSED). The adopted environ is **TWENTY-ONE lines** (the two measuring switches, 2026-11-30). APK **E `990770b1…`** on the onn with `frame_pace` 1, the user's choice 2026-11-30 (ONN_FRAME_PACE; the rule not settled).
 **H7 (PrivyParty) OPEN**: hub side since 2026-11-11; PC side in a separate repo (`docs/ROADMAP.md` §H7, §PrivyParty).
 **G6 (the tablet handheld) OPEN** 2026-11-19 at secondary priority: G6-S1 met (`architecture/G6_HANDHELD_PLAN_2026-11-19.md`).
 
@@ -63,14 +63,16 @@ line 15 writes one redacted row per movie range request and a retrying client's 
 the name out of `tools/e1_suite.py` `ADOPTED`. Each record names its exceptions; `docs/REMOTE_TRUST.md` has the G lines.
 
 **The client.**
-- APK **D `e74c1ade…`** (2cf187c6 / 360) on the onn, **adopted on the user's word 2026-11-30 (O2's length not met; the user:
-  about the same)**, pinned in the three places (`evidence/ONN_D_ADOPTED_2026-11-30.md`). Before it `ca53df0d…` CONFIRMED
+- APK **E `990770b1…`** (ab5d6aea / 367) on the onn with `debug.privyhub.frame_pace=1` (one refresh held), **the user's
+  choice "the smoother one" 2026-11-30, the rule NOT SETTLED** (`evidence/ONN_FRAME_PACE_2026-11-30.md`), pinned in the three
+  places; **a reboot of the onn clears the property** (a default needs a later build). Before it D `e74c1ade…` (2cf187c6 / 360,
+  adopted on the user's word 2026-11-30, `evidence/ONN_D_ADOPTED_2026-11-30.md`), kept in `one_build_2cf187c6/`; before D `ca53df0d…` CONFIRMED
   (HOME-12V, queue AH), kept in `one_build_previous/`; `218d9a82…` (HOME-12U) in `home12v_previous/`. Not confirmed: `de6682db…`, `c801caab…`, `3f21e2c6…`.
-- **Installed where** (2026-11-30, read on the devices; `evidence/ONE_BUILD_2026-11-30.md`, `evidence/ONN_GUARD_2026-11-30.md`, `evidence/ONN_CONFIRM_D_2026-11-30.md`, `evidence/ONN_D_ADOPTED_2026-11-30.md`):
+- **Installed where** (2026-11-30, read on the devices; `evidence/ONE_BUILD_2026-11-30.md`, `evidence/ONN_GUARD_2026-11-30.md`, `evidence/ONN_CONFIRM_D_2026-11-30.md`, `evidence/ONN_D_ADOPTED_2026-11-30.md`, `evidence/ONN_FRAME_PACE_2026-11-30.md`):
 
   | device | before | after | confirmed by | way-back file |
   |---|---|---|---|---|
-  | the onn | `ca53df0d…` CONFIRMED, pinned (1.0 / 1) | **D `e74c1ade…`** (2cf187c6 / 360), pinned — adopted on the user's word 2026-11-30 (O2's length not met; the user: about the same). Before: C tried, not confirmed; D tried in ONN_GUARD and ONN_CONFIRM_D | the user's word; read back over adb 18:31Z | `PrivyHub/app/build/one_build_previous/onn_ca53df0d_app-debug.apk` (`adb install -r -d`) |
+  | the onn | D `e74c1ade…` (2cf187c6 / 360), pinned — adopted on the user's word 2026-11-30 | **E `990770b1…`** (ab5d6aea / 367) with `frame_pace` 1, pinned — the user's choice in ONN_FRAME_PACE 2026-11-30 (the rule not settled; parts 2 and 3 short) | the user's word; read back over adb 21:19Z | `PrivyHub/app/build/one_build_2cf187c6/app-debug.apk` (`adb install -r -d`), `frame_pace` cleared |
   | the tablet | `0a631e79…` candidate (1.0 / 1) | **C `7e244f82…`** (60cfd801 / 357) | its 01:55Z report (`app_version` 60cfd801); c1–c14 13 met, c4 not (292 ms), kept on the user's "Keep" | `…/one_build_previous/tablet_0a631e79_app-debug.apk` (by uninstall + re-pair only) |
 
   The tablet can take D by file from `PrivyHub/app/build/one_build_2cf187c6/` (through the tablet chat) whenever convenient.

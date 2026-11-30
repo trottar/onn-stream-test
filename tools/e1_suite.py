@@ -105,7 +105,9 @@ PKG = "com.safeiot.privyhub"
 # at home12v_previous/
 # ONN_D_ADOPTED (2026-11-30, adopted on the user's word; O2's length not met, the user: about the same): the one
 # build D (2cf187c6 / 360) replaced HOME-12V's ca53df0d... (kept at PrivyHub/app/build/one_build_previous/)
-EXPECT_APK = "e74c1ade70d03545d780fac1f2b032a231a14baadc5cc5aee247eb4054758f0b"
+# ONN_FRAME_PACE (2026-11-30, the user's choice "the smoother one"; the rule not settled): build E (ab5d6aea / 367)
+# replaced D's e74c1ade... (kept at PrivyHub/app/build/one_build_2cf187c6/), with debug.privyhub.frame_pace=1 on the onn
+EXPECT_APK = "990770b10af6d6a9bdf7261a20d3a92ec35a69b17966ebe006716284281e6172"
 LIVE = "PRIVYHUB_ADAPTIVE_BITRATE_MODE=live"
 # E3-S6A (adopted 2026-10-07): the cached guide index through its own drop-in, epg-index.conf; the adopted environ
 # is exactly these two names, at every precondition and teardown
