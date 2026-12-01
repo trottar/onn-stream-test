@@ -107,6 +107,11 @@ SHOWN_PACE = (os.environ.get("PRIVYHUB_SHOWN_PACE") or "").strip() == "1"
 _send_pace_mod = None
 if SHOWN_PACE:
     import send_pace as _send_pace_mod
+# B275: the video marked DSCP 40 for the Wi-Fi's video queue, the direct path only, under PRIVYHUB_DSCP=1. Absent =
+# today: nothing imported, the send socket as before.
+_dscp = None
+if (os.environ.get("PRIVYHUB_DSCP") or "").strip() == "1":
+    import dscp_mark as _dscp
 SMALL_FRAME_BYTES = 400
 FRAME_HUGE_PACKETS = 80
 
@@ -333,6 +338,8 @@ class NativeVideoFecRelay:
                 socket.SO_SNDBUF,
                 2 * 1024 * 1024,
             )
+            if _dscp is not None:   # B275 (absent: nothing)
+                _dscp.mark(send_socket, _dscp.VIDEO, "video", client_ip)
 
             self._recv_socket = recv_socket
             self._send_socket = send_socket

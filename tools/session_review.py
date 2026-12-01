@@ -838,7 +838,7 @@ def hb_runs(hb, gap_s=20.0):
     return out
 
 
-def ingest(paths, settle_min=10.0, now=None, out=print):
+def ingest(paths, settle_min=10.0, now=None, out=print, emu=False):
     now = now or time.time()
     have = {r["id"] for r in read_table(paths.table)}
     reps = [x for x in decoder_reports(paths) if x[1] <= now - settle_min * 60]
@@ -894,6 +894,7 @@ def ingest(paths, settle_min=10.0, now=None, out=print):
         rec = load_stream(paths, "native_stream_recovery.log", "at_utc", ex_recovery, since)
         gaps = load_stream(paths, "native_stream_ctrl_gaps.log", "start_utc", ex_gap, since)
         onn = load_stream(paths, "onn_samples.jsonl", "at_utc", ex_onn, since)      # B246
+        gc_files = gc_vblank_files(paths.repo) if emu else []                      # B278
         starts = sorted(x[0] for x in cand)
         used_wan = {ts(r.get("wan_closed_utc")) for r in read_table(paths.table) if r.get("wan_closed_utc")}
         used_wan = {round(x, 3) for x in used_wan if x}
@@ -906,6 +907,8 @@ def ingest(paths, settle_min=10.0, now=None, out=print):
             row = build_row(start, end, rep, host, k, w, g, window(hb, start, end + 1), window(hs, start, end),
                             window(fr, start, end), window(rec, start - 1, end + 2), window(gaps, start, end),
                             window(onn, start, end))
+            if emu:   # B278 (absent: emulator_speed None, as before)
+                row["emulator_speed"] = emu_speed(row, fr, gc_files)
             if "video" not in rep:
                 row["sources"]["client_report"] = False
                 row["played_why"] += " (no client end-of-session report: heartbeat rows only)"
@@ -1335,6 +1338,113 @@ def bucket(x, edges, unit=""):
     return ">=%s%s" % (edges[-1], unit)
 
 
+# ------------------------------------------------------------------------------------------------------ B278
+# The emulator's speed in a session row (`ingest --emu-speed`, or `emu-speed --table <a copy>` over existing rows).
+# GameCube: Dolphin's own vblank times, one line a frame per launch (`LogRenderTimeToFile`, kept by B69 under
+# data/games/gamecube/logs/<launch>-vblank_times.txt): the intervals inside the session, anchored at the file's last
+# write (the launch's last frame). PS2 and the systems on the capture's timer: only a sign, the hub's unchanged
+# pictures (B243's `small_frames`) less the share the 59.94-into-60 beat alone gives (B271): never "full speed".
+# Rows with neither (older rows, other hubs) stay empty (None).
+EMU_LATE_MS = 25.0                     # a vblank over 1.5 frames: the emulator ran late
+EMU_FULL_LATE_PER_MIN = 1.0            # GameCube "full speed": at most one late vblank a minute ...
+EMU_FULL_FPS = 59.8                    # ... and a mean at or above 59.8
+BEAT_SHARE_PER_MIN = {"ps2": 3.6, "gc": 3.6}    # (60 - 59.94) x 60: one repeat a 16.7-s cycle; RetroArch runs at 60
+HALF_RATE_SMALL = 25                   # a 1-s row with 25+ unchanged pictures: about half the pictures repeated
+GC_LOGS = os.path.join("data", "games", "gamecube", "logs")
+
+
+def gc_vblank_files(repo):
+    """[(first, last, path)] for each kept launch's vblank file: last = the file's last write; first = last less the
+    file's own intervals."""
+    out = []
+    for path in sorted(glob.glob(os.path.join(repo, GC_LOGS, "*-vblank_times.txt"))):
+        try:
+            last = os.path.getmtime(path)
+            total = sum(float(x) for x in open(path) if x.strip()) / 1000.0
+        except (OSError, ValueError):
+            continue
+        out.append((last - total, last, path))
+    return out
+
+
+def gc_speed(files, start, end):
+    """Dolphin's vblank intervals inside [start, end] -> the speed fields, or None when no launch covers it."""
+    for first, last, path in files:
+        if last < start or first > end:
+            continue
+        try:
+            iv = [float(x) for x in open(path) if x.strip()]
+        except (OSError, ValueError):
+            return None
+        t, inside = last, []
+        for ms in reversed(iv):                    # walk back from the last frame
+            if start <= t <= end:
+                inside.append(ms)
+            t -= ms / 1000.0
+            if t < start:
+                break
+        if len(inside) < 60:
+            return None
+        mins = sum(inside) / 60000.0
+        late = sum(1 for x in inside if x > EMU_LATE_MS)
+        fps = 1000.0 * len(inside) / sum(inside)
+        late_pm = late / mins if mins else None
+        return {"source": "dolphin_vblank", "vblanks": len(inside), "emu_fps_mean": rnd(fps, 3),
+                "emu_late_per_min": rnd(late_pm, 2), "emu_vblank_max_ms": rnd(max(inside), 1),
+                "full_speed": bool(late_pm is not None and late_pm <= EMU_FULL_LATE_PER_MIN and fps >= EMU_FULL_FPS)}
+    return None
+
+
+def small_sign(system, fr):
+    """The hub's unchanged pictures over the session's 1-s rows -> a sign (never full_speed), or None without them."""
+    small = [r.get("small") for _, r in fr if r.get("small") is not None]
+    if not small:
+        return None
+    mins = len(small) / 60.0
+    per_min = sum(small) / mins
+    beat = BEAT_SHARE_PER_MIN.get(system, 0.0)
+    return {"source": "hub_small_frames", "sign": True, "seconds": len(small), "small_per_min": rnd(per_min, 2),
+            "beat_share_per_min": beat, "off_beat_per_min": rnd(max(0.0, per_min - beat), 2),
+            "half_rate_seconds_share": rnd(sum(1 for x in small if x >= HALF_RATE_SMALL) / len(small), 3)}
+
+
+def emu_speed(row, fr, gc_files):
+    """B278: one row's emulator_speed: Dolphin's vblanks for GameCube; else the hub's sign; else None."""
+    start, end = ts(row.get("start_utc")), ts(row.get("end_utc"))
+    if not start or not end:
+        return None
+    if row.get("system") in ("gc", "gamecube"):
+        got = gc_speed(gc_files, start, end)
+        if got is not None:
+            return got
+    return small_sign(row.get("system"), window(fr, start, end))
+
+
+def emu_speed_table(paths, out=print):
+    """B278: emulator_speed filled for every row of a table copy (rewritten in place); the live table is refused."""
+    live = os.path.realpath(Paths(repo=paths.repo).table)
+    if os.path.realpath(paths.table) == live:
+        raise SystemExit("emu-speed: give --table a copy; the hub's own table is not rewritten")
+    rows = read_table(paths.table)
+    if not rows:
+        out("emu-speed: no rows in %s" % paths.table)
+        return rows
+    since = min(ts(r["start_utc"]) for r in rows if ts(r.get("start_utc"))) - 120
+    fr = load_stream(paths, "native_frame_sizes.jsonl", "at_utc", ex_frames, since)
+    gcf = gc_vblank_files(paths.repo)
+    filled = 0
+    for r in rows:
+        r["emulator_speed"] = emu_speed(r, fr, gcf)
+        filled += r["emulator_speed"] is not None
+    with open(paths.table, "w") as fh:
+        for r in rows:
+            fh.write(json.dumps(r, sort_keys=True) + "\n")
+    out("emu-speed: %d of %d rows filled (%d from Dolphin's vblanks, %d a sign from the hub) -> %s"
+        % (filled, len(rows), sum(1 for r in rows if (r["emulator_speed"] or {}).get("source") == "dolphin_vblank"),
+           sum(1 for r in rows if (r["emulator_speed"] or {}).get("source") == "hub_small_frames"), paths.table))
+    return rows
+
+
 BAD_RULE = "late frames >= 10 a minute or starved share >= 0.10"
 
 
@@ -1497,7 +1607,7 @@ def minutes(paths, a, b, out=print):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("cmd", choices=["ingest", "report", "minutes", "review", "catchup", "after-session", "add-device",
-                                    "trial"])
+                                    "trial", "emu-speed"])
     ap.add_argument("--device", default="all", choices=["all", "tv", "handheld", "none"])
     ap.add_argument("args", nargs="*")
     ap.add_argument("--table")
@@ -1505,10 +1615,14 @@ def main(argv=None):
     ap.add_argument("--repo", default=REPO)
     ap.add_argument("--session")
     ap.add_argument("--settle-min", type=float, default=10.0)
+    ap.add_argument("--emu-speed", action="store_true",
+                    help="B278: fill emulator_speed on the rows ingest adds (Dolphin's vblanks; else a sign)")
     a = ap.parse_args(argv)
     paths = Paths(repo=a.repo, diag=a.diag, table=a.table, extras=None if a.repo == REPO else [])
     if a.cmd == "ingest":
-        ingest(paths, settle_min=a.settle_min)
+        ingest(paths, settle_min=a.settle_min, emu=a.emu_speed)
+    elif a.cmd == "emu-speed":
+        emu_speed_table(paths)
     elif a.cmd == "report":
         report(paths, device=a.device)
     elif a.cmd == "add-device":

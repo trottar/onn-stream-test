@@ -30,6 +30,12 @@ import time
 from collections import deque
 from typing import Any, Callable, Mapping
 
+# B275: the audio marked DSCP 48 for the Wi-Fi's voice queue, the direct path only, under PRIVYHUB_DSCP=1. Absent =
+# today: nothing imported, the socket as before.
+_dscp = None
+if (os.environ.get("PRIVYHUB_DSCP") or "").strip() == "1":
+    import dscp_mark as _dscp
+
 FLAG_ENV = "PRIVYHUB_AUDIO_CODEC"
 CODEC_OPUS = "opus"
 CAPABILITY_FIELD = "audio_codecs"
@@ -237,6 +243,8 @@ def run_opus_sender(streamer: Any, session: OpusSession, client_ip: str, client_
         if sock_factory is None:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 64 * 1024)
             sock.setblocking(False)
+        if _dscp is not None:   # B275 (absent: nothing)
+            _dscp.mark(sock, _dscp.AUDIO, "audio", client_ip)
         copies = streamer._redundancy_copies
         offset = copy_offset_packets(streamer._redundancy_offset_packets, session.frame_ms)
         history: deque[bytes] = deque(maxlen=offset + 1)

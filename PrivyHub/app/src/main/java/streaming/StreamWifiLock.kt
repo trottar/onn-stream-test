@@ -16,17 +16,22 @@ import android.os.Build
  * Needs WAKE_LOCK, already declared. One non-reference-counted lock per
  * activity: acquire is idempotent, one release frees it, so sessions never
  * stack. No call may fail or delay a stream.
+ *
+ * B277: `both` = the high-performance and the low-latency locks held together (as Moonlight holds them), one
+ * composite handle over the two platform locks ([BothLocks]); below API 29 the high-performance lock alone.
+ * Absent and the other values exactly as before.
  */
 object StreamWifiLockFlag {
     const val PROPERTY = "debug.privyhub.wifi_lock"
     const val TAG = "PrivyHubStreamWifi"
 
-    enum class Mode(val wire: String) { LOW_LATENCY("low_latency"), HIGH_PERF("high_perf") }
+    enum class Mode(val wire: String) { LOW_LATENCY("low_latency"), HIGH_PERF("high_perf"), BOTH("both") }
 
     fun parse(value: String?): Mode? =
         when (value?.trim()?.lowercase()) {
             "low_latency" -> Mode.LOW_LATENCY
             "high_perf" -> Mode.HIGH_PERF
+            "both" -> Mode.BOTH
             else -> null
         }
 
@@ -43,6 +48,34 @@ object StreamWifiLockFlag {
     fun lockType(mode: Mode, sdkInt: Int): Int =
         if (mode == Mode.LOW_LATENCY && sdkInt >= 29) WifiManager.WIFI_MODE_FULL_LOW_LATENCY
         else WifiManager.WIFI_MODE_FULL_HIGH_PERF
+
+    /** B277: every platform lock the mode holds: one for `low_latency` / `high_perf` (as [lockType]); for `both`
+     *  the high-performance lock and, from API 29, the low-latency lock. */
+    @Suppress("DEPRECATION")
+    fun lockTypes(mode: Mode, sdkInt: Int): List<Int> =
+        if (mode == Mode.BOTH) {
+            if (sdkInt >= 29) listOf(WifiManager.WIFI_MODE_FULL_HIGH_PERF, WifiManager.WIFI_MODE_FULL_LOW_LATENCY)
+            else listOf(WifiManager.WIFI_MODE_FULL_HIGH_PERF)
+        } else listOf(lockType(mode, sdkInt))
+}
+
+/** B277: several platform locks behind one handle: each set, acquired and released in turn. [isHeld] = any part
+ *  held, so a release always frees what was taken; [allHeld] = every part held (what the report says). A failing
+ *  call on one still reaches the others, then the first failure is thrown (the caller already catches). */
+class BothLocks(private val parts: List<WifiLockHandle>) : WifiLockHandle {
+    private fun each(call: (WifiLockHandle) -> Unit) {
+        var first: Throwable? = null
+        for (p in parts) {
+            try { call(p) } catch (t: Throwable) { if (first == null) first = t }
+        }
+        first?.let { throw it }
+    }
+
+    override fun setReferenceCounted(counted: Boolean) = each { it.setReferenceCounted(counted) }
+    override fun acquire() = each { if (!it.isHeld()) it.acquire() }
+    override fun release() = each { if (it.isHeld()) it.release() }
+    override fun isHeld(): Boolean = parts.any { it.isHeld() }
+    fun allHeld(): Boolean = parts.isNotEmpty() && parts.all { it.isHeld() }
 }
 
 /** The platform lock's three calls, so the JVM tests can use a fake. */
@@ -61,7 +94,10 @@ class StreamWifiLock(val mode: StreamWifiLockFlag.Mode, private val create: () -
         private set
 
     val held: Boolean
-        get() = try { handle?.isHeld() == true } catch (_: Throwable) { false }
+        get() = try { handle?.let { fullyHeld(it) } == true } catch (_: Throwable) { false }
+
+    /** B277: both of `both`'s locks; any other handle as before. */
+    private fun fullyHeld(h: WifiLockHandle): Boolean = (h as? BothLocks)?.allHeld() ?: h.isHeld()
 
     @Synchronized
     fun acquire() {
@@ -70,8 +106,8 @@ class StreamWifiLock(val mode: StreamWifiLockFlag.Mode, private val create: () -
                 it.setReferenceCounted(false)
                 handle = it
             } ?: return
-            if (!h.isHeld()) h.acquire()
-            if (heldAtFirstAcquire == null) heldAtFirstAcquire = h.isHeld()
+            if (!fullyHeld(h)) h.acquire()
+            if (heldAtFirstAcquire == null) heldAtFirstAcquire = fullyHeld(h)
         } catch (_: Throwable) {
             if (heldAtFirstAcquire == null) heldAtFirstAcquire = false
         }
@@ -93,14 +129,18 @@ class StreamWifiLock(val mode: StreamWifiLockFlag.Mode, private val create: () -
             val app = context.applicationContext
             return StreamWifiLock(mode) {
                 val manager = app.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return@StreamWifiLock null
-                val lock = manager.createWifiLock(StreamWifiLockFlag.lockType(mode, Build.VERSION.SDK_INT),
-                    StreamWifiLockFlag.TAG)
-                object : WifiLockHandle {
-                    override fun setReferenceCounted(counted: Boolean) = lock.setReferenceCounted(counted)
-                    override fun acquire() = lock.acquire()
-                    override fun release() = lock.release()
-                    override fun isHeld(): Boolean = lock.isHeld
+                fun platform(type: Int): WifiLockHandle {
+                    val lock = manager.createWifiLock(type, StreamWifiLockFlag.TAG)
+                    return object : WifiLockHandle {
+                        override fun setReferenceCounted(counted: Boolean) = lock.setReferenceCounted(counted)
+                        override fun acquire() = lock.acquire()
+                        override fun release() = lock.release()
+                        override fun isHeld(): Boolean = lock.isHeld
+                    }
                 }
+                if (mode == StreamWifiLockFlag.Mode.BOTH)   // B277: the two locks together
+                    BothLocks(StreamWifiLockFlag.lockTypes(mode, Build.VERSION.SDK_INT).map { platform(it) })
+                else platform(StreamWifiLockFlag.lockType(mode, Build.VERSION.SDK_INT))
             }
         }
     }

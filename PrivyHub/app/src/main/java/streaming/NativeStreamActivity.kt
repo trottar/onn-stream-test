@@ -2877,6 +2877,8 @@ open class NativeStreamActivity :
     private val shownPaceChoice: MeasureDefault.Choice by lazy { MeasureDefault.chooseFromSystem(ShownPace.PROPERTY) }
     @Suppress("DEPRECATION")
     private val shownPace: ShownPace? by lazy { ShownPace.fromChoice(shownPaceChoice) { windowManager.defaultDisplay.refreshRate } }
+    // B277: the video receive socket's drops per heartbeat, only while shown pace measures (null = today)
+    private val socketDrops: SocketDrops? by lazy { if (shownPace != null) SocketDrops(VIDEO_PORT, android.os.Process.myUid()) else null }
 
     // B252: debug.privyhub.frame_pace=<1-4> (absent = today: null, frames released the moment they are decoded, no key)
     @Suppress("DEPRECATION")
@@ -3142,6 +3144,8 @@ open class NativeStreamActivity :
                 displayModeLog.heartbeatQuery() +
                 // B243: the frames shown in this window (null = today: nothing)
                 (shownPace?.heartbeatQuery() ?: "") +
+                // B277: the video socket's drops in this window, inside shown pace (null = today: nothing)
+                (socketDrops?.heartbeatQuery() ?: "") +
                 // D-BASE-T1: the onn's own thermal state travels with the
                 // heartbeat, so a session that never posts a report still
                 // leaves a temperature trace on the host.

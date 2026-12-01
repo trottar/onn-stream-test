@@ -166,6 +166,13 @@ def shown_pace_values(get) -> dict[str, Any]:
         v = (get(name) or "").strip()
         if v.isdigit() and len(v) <= 9:
             out[name] = int(v)
+    # B277: the app's video socket's drops in this window, or "unreadable" when the platform denies the read (an
+    # older app sends none: no key)
+    v = (get("rx_sock_drops") or "").strip()
+    if v.isdigit() and len(v) <= 9:
+        out["rx_sock_drops"] = int(v)
+    elif v == "unreadable":
+        out["rx_sock_drops"] = "unreadable"
     return out
 
 
@@ -260,8 +267,9 @@ def append_native_stream_heartbeat(
 
     # B243: the frames shown in the window (only with the flag: shown_pace_values gives nothing without it)
     # B262: and the frames arriving (first and last packet), and the gaps over 25 ms (same rule)
+    # B277: and the app's video socket's drops in the window (same rule)
     for field in ("shown_hist", "shown_missed", "shown_over25", "arr_first_hist", "arr_first_over25", "arr_last_hist",
-                  "arr_last_over25"):
+                  "arr_last_over25", "rx_sock_drops"):
         if field in values:
             record[field] = values[field]
 

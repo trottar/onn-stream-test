@@ -43,6 +43,12 @@ if (os.environ.get("PRIVYHUB_PRESS_TIMING") or "").strip() == "1":
 
     _press_timing = _press_timing_mod.shared_from_environ(os.environ)
 
+# B275: the audio (DSCP 48) and the pad channel's frame tags (DSCP 40) marked for the Wi-Fi's queues, the direct path
+# only, under PRIVYHUB_DSCP=1. Absent = today: nothing imported, both sockets as before.
+_dscp = None
+if (os.environ.get("PRIVYHUB_DSCP") or "").strip() == "1":
+    import dscp_mark as _dscp
+
 
 class NativeSessionIOError(RuntimeError):
     pass
@@ -535,6 +541,8 @@ class NativeAudioStreamer:
                 64 * 1024,
             )
             sock.setblocking(False)
+            if _dscp is not None:   # B275 (absent: nothing)
+                _dscp.mark(sock, _dscp.AUDIO, "audio", client_ip)
 
             # D-BASE-P10: the last `offset` + 1 datagrams, so tick n can send
             # the copy of packet n - offset right after packet n. The pacer's
@@ -2150,6 +2158,8 @@ class NativeControllerBridge:
             and len(self._gamepads) == self.MAX_PLAYERS
         )
         if active and self._client_ip == client_ip and self._port == int(port):
+            if _dscp is not None:   # B275: the kept socket's mark, recorded for this stream (absent: nothing)
+                _dscp.mark(self._socket, _dscp.PAD, "pad", client_ip)
             return self.status()
         result = self.start(client_ip=client_ip, port=port)
         time.sleep(0.35)
@@ -2196,6 +2206,8 @@ class NativeControllerBridge:
             self._dispose_gamepads(gamepads)
             raise
 
+        if _dscp is not None:   # B275: the frame tags it sends (absent: nothing)
+            _dscp.mark(sock, _dscp.PAD, "pad", client_ip)
         self._socket = sock
         self._gamepads = gamepads
         self._client_ip = client_ip

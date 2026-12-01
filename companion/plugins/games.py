@@ -69,6 +69,18 @@ _home_trial = None
 if (os.environ.get("PRIVYHUB_HOME_TRIAL") or "").strip().lower() == "fec":
     import home_trial as _home_trial
 
+# B275: the stream's packets marked for the Wi-Fi's queues (PRIVYHUB_DSCP=1): a start row and the report's hub side
+# say what was asked and what each socket read back. Absent = today: nothing imported, no row, no key.
+_dscp = None
+if (os.environ.get("PRIVYHUB_DSCP") or "").strip() == "1":
+    import dscp_mark as _dscp
+
+# B276: the capture at a 59.94 source's own rate (PRIVYHUB_CAPTURE_SOURCE_RATE=1): the rate set on the stream manager
+# at each start, by the emulator's launch kind, and a start row. Absent = today: nothing imported, nothing set.
+_capture_source_rate = None
+if (os.environ.get("PRIVYHUB_CAPTURE_SOURCE_RATE") or "").strip() == "1":
+    import capture_source_rate as _capture_source_rate
+
 # B3: the client's Wi-Fi link fields in the heartbeat, only with PRIVYHUB_LINK_REPORT=1. Absent = today.
 _LINK_FIELDS = None
 if (os.environ.get("PRIVYHUB_LINK_REPORT") or "").strip() == "1":
@@ -4238,6 +4250,13 @@ class GamesPlugin:
             # expected, not an error. The game is already paused in that
             # state, so the pause below is skipped and the gate below still
             # owns the resume.
+            if _dscp is not None:   # B275: this stream's marks only (absent: nothing)
+                _dscp.clear()
+            if _capture_source_rate is not None:   # B276: this stream's capture rate (absent: nothing)
+                _kind = getattr(self._emulator, "_launch_kind", None)
+                _rate = _capture_source_rate.rate_for(_kind)
+                self._native_stream._source_rate = _rate
+                self._recovery._log("capture_source_rate", **_capture_source_rate.row(_rate, _kind))
             self._recovery.note_stream_start()
             # B23: this session's thresholds by its path class (absent: today's)
             if _link_recovery_wan is not None and getattr(self, "_link_recovery_wan", None) is not None:
@@ -4293,6 +4312,10 @@ class GamesPlugin:
                     "client_ip": client_ip,
                     "port": port,
                 }
+                # B275: the marks asked and read back so far (the video's at the relay's start; the pad's and the
+                # audio's as their sockets open), never the address (absent: no row)
+                if _dscp is not None:
+                    self._recovery._log("dscp", **_dscp.status()["dscp"])
                 # G5-S3: the session's routing class for the ladder's context, only with
                 # PRIVYHUB_REMOTE_LADDER=1 (the class is kept, never the address).
                 if adaptive_bitrate_live.REMOTE_LADDER is not None:
@@ -4523,6 +4546,7 @@ class GamesPlugin:
                     self._native_stream.fec_pacing_status()
                 ),
                 **self._home_trial_host(),   # B266 (absent: nothing)
+                **(_dscp.status() if _dscp is not None else {}),   # B275 (absent: nothing)
             },
         )
 
@@ -4824,6 +4848,7 @@ class GamesPlugin:
                             self._native_stream.fec_pacing_status()
                         ),
                         **self._home_trial_host(),   # B266 (absent: nothing)
+                        **(_dscp.status() if _dscp is not None else {}),   # B275 (absent: nothing)
                     },
                 )
 

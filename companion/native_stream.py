@@ -93,6 +93,12 @@ if (os.environ.get("PRIVYHUB_AUDIO_CODEC") or "").strip():
 
 # G8-S4: the encoder's rate-control profile, only with PRIVYHUB_ENCODER_RC set.
 # Absent = today: nothing imported; the encoder command byte for byte.
+# B276: the capture and the encoder at the source's own rate for a 59.94 emulator (PRIVYHUB_CAPTURE_SOURCE_RATE=1;
+# the games plugin sets `_source_rate` at each stream start). Absent = today: nothing imported, the argv as before.
+_capture_source_rate = None
+if (os.environ.get("PRIVYHUB_CAPTURE_SOURCE_RATE") or "").strip() == "1":
+    import capture_source_rate as _capture_source_rate
+
 ENCODER_RC = None
 if (os.environ.get("PRIVYHUB_ENCODER_RC") or "").strip():
     import encoder_rc as _encoder_rc
@@ -1595,6 +1601,10 @@ class NativeStreamManager:
         if os.environ.get("PRIVYHUB_SNES_CAPTURE_FIX") == "output_rate":
             at = command.index("-an")
             command[at:at] = ["-r", str(self.FPS)]
+
+        # B276: a 59.94 source's capture and output rate (absent, or another system: nothing)
+        if _capture_source_rate is not None:
+            command = _capture_source_rate.apply(command, getattr(self, "_source_rate", None))
 
         return command
     @staticmethod
