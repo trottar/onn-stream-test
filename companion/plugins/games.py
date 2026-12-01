@@ -64,6 +64,11 @@ _onn_quiet = (os.environ.get("PRIVYHUB_ONN_QUIET") or "").strip() == "1"
 if (os.environ.get("PRIVYHUB_ONN_SAMPLER") or "").strip() == "1" or _onn_quiet:
     import onn_background as _onn_background
 
+# B266: the home trial, one arm a direct-path tv session (PRIVYHUB_HOME_TRIAL=fec). Absent = today: nothing imported.
+_home_trial = None
+if (os.environ.get("PRIVYHUB_HOME_TRIAL") or "").strip().lower() == "fec":
+    import home_trial as _home_trial
+
 # B3: the client's Wi-Fi link fields in the heartbeat, only with PRIVYHUB_LINK_REPORT=1. Absent = today.
 _LINK_FIELDS = None
 if (os.environ.get("PRIVYHUB_LINK_REPORT") or "").strip() == "1":
@@ -4102,6 +4107,12 @@ class GamesPlugin:
                 if getattr(self, "_onn_sampler", None) is None:
                     self._onn_sampler = _onn_background.Sampler(self.PROJECT_ROOT / "logs" / "games" / "onn_samples.jsonl")
                 self._onn_sampler.note_heartbeat(values)
+            # B266: the trial learns the app's class and the drawn stream's last heartbeat; its arm in the row
+            if _home_trial is not None:
+                _ht = self._home_trial_obj()
+                _ht.note_device(client_ip, values.get("device_class"))
+                _ht.note_alive(client_ip)
+                values.update(_ht.heartbeat_values(client_ip))
             # B49: every heartbeat row of a PS2 session says so (absent: never set)
             if _ps2_session is not None and _ps2_session.active(self._emulator):
                 values["ps2_mode"] = True
@@ -4216,6 +4227,13 @@ class GamesPlugin:
                 _onn_background.quiet_in_background(self.PROJECT_ROOT / "data" / "onn_quiet_packages.txt",
                                                     self.PROJECT_ROOT / "logs" / "games" / "onn_quiet.jsonl")
             port = self._parse_int(self._first(query, "port"), NativeStreamManager.DEFAULT_PORT)
+            # B266: the home trial's draw for this stream, its row first, the relay's scheme set before the start
+            if _home_trial is not None:
+                _ht = self._home_trial_obj()
+                self._recovery._log("home_trial", **_ht.on_stream_start(client_ip))
+                _relay = getattr(self._native_stream, "_fec_relay", None)
+                if _relay is not None:
+                    _relay.trial_scheme = _ht.scheme()
             # D-BASE-R3: a client re-entering the stream during a recovery is
             # expected, not an error. The game is already paused in that
             # state, so the pause below is skipped and the gate below still
@@ -4504,8 +4522,22 @@ class GamesPlugin:
                 "fec_pacing": (
                     self._native_stream.fec_pacing_status()
                 ),
+                **self._home_trial_host(),   # B266 (absent: nothing)
             },
         )
+
+    def _home_trial_obj(self):
+        """B266: the one trial object (only under PRIVYHUB_HOME_TRIAL=fec)."""
+        if getattr(self, "_home_trial_inst", None) is None:
+            self._home_trial_inst = _home_trial.HomeTrial()
+        return self._home_trial_inst
+
+    def _home_trial_host(self) -> dict[str, Any]:
+        """B266: the report's hub side: the latest stream's arm and draw, when drawn (absent / not drawn: {})."""
+        if _home_trial is None:
+            return {}
+        cur = self._home_trial_obj().current()
+        return {"home_trial": cur} if cur else {}
 
     # B72 (g): what SAVE / LOAD answered, as one recovery row -- a fixed list of the reply's scalar keys, never its
     # state file, slot detail, game, title or a path. PRIVYHUB_STATE_REPLY_ROWS=0 = today (no row).
@@ -4791,6 +4823,7 @@ class GamesPlugin:
                         "fec_pacing": (
                             self._native_stream.fec_pacing_status()
                         ),
+                        **self._home_trial_host(),   # B266 (absent: nothing)
                     },
                 )
 

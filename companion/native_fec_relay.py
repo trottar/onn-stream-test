@@ -211,6 +211,9 @@ class NativeVideoFecRelay:
         # C4-M1: re-read on every start() as well.
         self.fec_scheme = "xor8_1"
         self.fec_scheme_source = "profile"
+        # B266: the home trial's scheme for the next start (set by the start handler only under
+        # PRIVYHUB_HOME_TRIAL=fec; None = today's choice, below, unchanged)
+        self.trial_scheme = None
         self._configure_scheme()
         self._q_packets = 0
         self._q_bytes = 0
@@ -1438,6 +1441,10 @@ class NativeVideoFecRelay:
             lan = (os.environ.get(FEC_SCHEME_LAN_ENV) or "").strip().lower()
             if lan == "xor8_2" and client_ip is not None and not _is_overlay_client(client_ip):
                 self.fec_scheme, self.fec_scheme_source = "xor8_2", "lan_env"
+            # B266: the home trial's `fec` arm (the direct path only; None = today, nothing here)
+            elif (getattr(self, "trial_scheme", None) == "xor8_2" and client_ip is not None
+                  and not _is_overlay_client(client_ip)):
+                self.fec_scheme, self.fec_scheme_source = "xor8_2", "home_trial"
             return
         value = raw.strip().lower()
         if value in FEC_SCHEMES:

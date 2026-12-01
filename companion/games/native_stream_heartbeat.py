@@ -288,8 +288,9 @@ def append_native_stream_heartbeat(
     # B54: hold-to-join's count and mode (only a hold-to-join client sends them)
     # B69: a GameCube session's heartbeats carry gc_mode (only set with PRIVYHUB_GAMECUBE=1)
     # B71: a multi-disc PS1 session's carry discs / disc (only set on such a session)
+    # B266: a home-trial session's carry its arm and draw (only set with PRIVYHUB_HOME_TRIAL=fec, a drawn session)
     for field in ("pad_slots", "updates_by_player", "packets_by_player", "pad_slots_bad", "players_chosen",
-                  "ps2_mode", "join", "players_joined", "gc_mode", "discs", "disc"):
+                  "ps2_mode", "join", "players_joined", "gc_mode", "discs", "disc", "trial", "trial_arm", "trial_draw"):
         if field in values:
             record[field] = values[field]
 

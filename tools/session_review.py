@@ -179,7 +179,10 @@ def ex_heartbeat(r):
             "au": r.get("audio_underruns"), "lost": r.get("lost_packets"), "fecrec": r.get("fec_recovered_packets"),
             # B238: the app's own device fields (absent from older builds and older hubs: None)
             "device_class": r.get("device_class"), "screen": r.get("screen"), "app_version": r.get("app_version"),
-            "display_mode": r.get("display_mode")}   # B247
+            "display_mode": r.get("display_mode"),   # B247
+            # B266: the link's receive rate (PRIVYHUB_LINK_REPORT=1) and the home trial's arm (a drawn session only)
+            "rx": r.get("link_rx_mbps"), "trial": r.get("trial"), "trial_arm": r.get("trial_arm"),
+            "trial_draw": r.get("trial_draw")}
 
 
 def ex_host(r):
@@ -500,6 +503,140 @@ def shown_fields(rep, fr, mins):
     }
 
 
+# ------------------------------------------------------------------------------------- B266: the home trial
+SLOW_LINK_MBPS = 58            # a heartbeat row's receive rate at or under this is slow (B257)
+SLOW_LINK_SHARE = 0.10         # a session with a tenth or more of its rows slow is a slow-link session
+TRIAL_ARMS = ("today", "fec")
+
+
+def trial_fields(rep, host, hb, mins):
+    """B266: the arm (the heartbeat rows' own, else the report's hub side), and the measures the trial reads:
+    unrecoverable groups a minute, the panel's never-shown a minute, and the link's slow rows. None when absent."""
+    arms = [(r.get("trial"), r.get("trial_arm"), r.get("trial_draw")) for _, r in hb if r.get("trial_arm") in TRIAL_ARMS]
+    ht = (host or {}).get("home_trial") if isinstance((host or {}).get("home_trial"), dict) else {}
+    if arms:
+        trial, arm, draw = arms[0]
+    elif ht.get("arm") in TRIAL_ARMS:
+        trial, arm, draw = ht.get("trial"), ht.get("arm"), ht.get("draw")
+    else:
+        trial = arm = draw = None
+    vid = rep.get("video") or {}
+    unrec = vid.get("fec_unrecoverable_groups")
+    panel = ((rep.get("shown_pace") or {}).get("panel") or {}) if isinstance(rep.get("shown_pace"), dict) else {}
+    ns = panel.get("never_shown")
+    rx = [r["rx"] for _, r in hb if isinstance(r.get("rx"), (int, float))]
+    slow = sum(1 for x in rx if x <= SLOW_LINK_MBPS)
+    return {
+        "trial": trial, "trial_arm": arm, "trial_draw": draw,
+        "unrec_per_min": rnd(unrec / mins, 3) if isinstance(unrec, (int, float)) and mins else None,
+        "panel_never_shown_per_min": rnd(ns / mins, 2) if isinstance(ns, (int, float)) and mins else None,
+        "link_rx_rows": len(rx) if rx else None, "link_slow_rows": slow if rx else None,
+        "slow_link": (slow >= SLOW_LINK_SHARE * len(rx)) if rx else None,
+    }
+
+
+TRIAL_MIN_LEN_S = 300
+TRIAL_MIN_PLAY = 20
+TRIAL_MIN_SLOW = 5
+TRIAL_RULE = ("written 2026-11-30 before any trial session (B267): among play sessions of 5 minutes or more, with 20 "
+              "or more an arm AND 5 or more slow-link sessions an arm (a tenth or more of the heartbeat rows at <= 58 "
+              "Mbps receive): `fec` BETTER if its unrecoverable groups a minute in the slow-link sessions (pooled: the "
+              "groups over the minutes) are under half today's, AND its late frames and its press to shown p50 "
+              "(medians over all its sessions) are no more than today's median plus today's own spread (the "
+              "interquartile range of today's sessions); WORSE if today's slow-link rate is under half fec's, OR "
+              "fec's late frames or press to shown are over today's median plus that spread; else NEITHER. Until the "
+              "counts are met: NOT YET, with only the counts. A proposal row when BETTER or WORSE; nothing changed")
+
+
+def _arm_stats(rs):
+    mins = sum((r.get("length_s") or 0) for r in rs) / 60.0
+    unrec_rows = [r for r in rs if r.get("unrec_per_min") is not None]
+    groups = sum(r["unrec_per_min"] * (r.get("length_s") or 0) / 60.0 for r in unrec_rows)
+    umins = sum((r.get("length_s") or 0) for r in unrec_rows) / 60.0
+    return {
+        "sessions": len(rs), "minutes": rnd(mins, 1),
+        "unrec_per_min_median": med([r.get("unrec_per_min") for r in rs]),
+        "unrec_per_min_pooled": rnd(groups / umins, 3) if umins else None,
+        "bad_share": rnd(sum(1 for r in rs if is_bad(r)) / len(rs), 3) if rs else None,
+        "loss_post_fec_per_min_median": med([r.get("loss_post_fec_per_min") for r in rs]),
+        "stale_per_min_median": med([r.get("stale_per_min") for r in rs]),
+        "panel_never_shown_per_min_median": med([r.get("panel_never_shown_per_min") for r in rs]),
+        "press_to_shown_p50_median": med([r.get("press_to_shown_p50_ms") for r in rs]),
+    }
+
+
+def _iqr(vals):
+    lo, hi = pct(vals, 0.25), pct(vals, 0.75)
+    return (hi - lo) if lo is not None and hi is not None else None
+
+
+def trial_read(rows):
+    """B267: the trial's numbers by arm and by link, and the rule's verdict (only from the table; changes nothing)."""
+    sel = [r for r in rows if r.get("trial_arm") in TRIAL_ARMS and r.get("played") == "yes"
+           and (r.get("length_s") or 0) >= TRIAL_MIN_LEN_S]
+    by = {a: [r for r in sel if r["trial_arm"] == a] for a in TRIAL_ARMS}
+    out = {"rule": TRIAL_RULE, "arms": {}}
+    for a, rs in by.items():
+        out["arms"][a] = {"all": _arm_stats(rs), "slow_link": _arm_stats([r for r in rs if r.get("slow_link") is True]),
+                          "other_link": _arm_stats([r for r in rs if r.get("slow_link") is not True])}
+    n = {a: len(by[a]) for a in TRIAL_ARMS}
+    ns = {a: out["arms"][a]["slow_link"]["sessions"] for a in TRIAL_ARMS}
+    out["counts"] = {a: {"play": n[a], "slow_link": ns[a]} for a in TRIAL_ARMS}
+    missing = [f"{a}: {max(0, TRIAL_MIN_PLAY - n[a])} more play sessions" for a in TRIAL_ARMS if n[a] < TRIAL_MIN_PLAY]
+    missing += [f"{a}: {max(0, TRIAL_MIN_SLOW - ns[a])} more slow-link sessions" for a in TRIAL_ARMS if ns[a] < TRIAL_MIN_SLOW]
+    if missing:
+        out["verdict"], out["why"] = "not yet", "; ".join(missing)
+        return out
+    t_slow = out["arms"]["today"]["slow_link"]["unrec_per_min_pooled"]
+    f_slow = out["arms"]["fec"]["slow_link"]["unrec_per_min_pooled"]
+    worse_by = []
+    for key in ("stale_per_min", "press_to_shown_p50_ms"):
+        tv = [r.get(key) for r in by["today"]]
+        t_med, spread, f_med = med(tv), _iqr(tv), med([r.get(key) for r in by["fec"]])
+        if None not in (t_med, spread, f_med) and f_med > t_med + spread:
+            worse_by.append(key)
+    if t_slow is None or f_slow is None:
+        out["verdict"], out["why"] = "not yet", "unrecoverable groups not recorded in the slow-link sessions"
+    elif f_slow < 0.5 * t_slow and not worse_by:
+        out["verdict"], out["why"] = "better", f"slow-link unrecoverable a minute {f_slow} against {t_slow}"
+    elif t_slow < 0.5 * f_slow or worse_by:
+        out["verdict"] = "worse"
+        out["why"] = f"slow-link unrecoverable a minute {f_slow} against {t_slow}" + (
+            "; worse beyond today's spread: " + ", ".join(worse_by) if worse_by else "")
+    else:
+        out["verdict"], out["why"] = "neither", f"slow-link unrecoverable a minute {f_slow} against {t_slow}"
+    return out
+
+
+def trial_line(res):
+    c = res["counts"]
+    head = "trial fec: today %d play (%d slow-link), fec %d (%d)" % (
+        c["today"]["play"], c["today"]["slow_link"], c["fec"]["play"], c["fec"]["slow_link"])
+    if res["verdict"] == "not yet":
+        return head + "; not yet"
+    return head + "; %s (%s)" % (res["verdict"].upper(), res["why"])
+
+
+def trial(paths, out=print, write=True, now=None):
+    """B267: `session_review.py trial` -- the numbers by arm and the rule's line; a proposal row when the rule is
+    met (BETTER or WORSE), once a verdict; nothing changed."""
+    res = trial_read(read_table(paths.table))
+    out(trial_line(res))
+    out(json.dumps(res["arms"], sort_keys=True))
+    if write and res["verdict"] in ("better", "worse"):
+        prev = [p for p in read_table(paths.proposals) if p.get("kind") == "home_trial"]
+        if not prev or prev[-1].get("verdict") != res["verdict"]:
+            os.makedirs(os.path.dirname(paths.proposals), exist_ok=True)
+            with open(paths.proposals, "a") as fh:
+                fh.write(json.dumps({"schema": "privyhub_session_review_proposal_v1", "kind": "home_trial",
+                                     "at_utc": iso(now or time.time()), "verdict": res["verdict"], "why": res["why"],
+                                     "counts": res["counts"], "rule": TRIAL_RULE,
+                                     "proposal": ("adopt the fec arm on the direct path for tv (PRIVYHUB_FEC_SCHEME_LAN=xor8_2)"
+                                                  if res["verdict"] == "better" else "end the trial; keep today's scheme"),
+                                     "changed": "nothing; adoption is the user's"}) + "\n")
+    return res
+
+
 DISPLAY_RE = re.compile(r"^(\d+)x(\d+)@([\d.]+)$")
 
 
@@ -645,6 +782,8 @@ def build_row(start, end, rep, host, keeper, wan, glog, hb, hs, fr, rec, gaps, o
         **shown_fields(rep, fr, mins),
         # B247: the display's active mode (empty from older apps)
         **display_fields(rep, hb),
+        # B266: the home trial's arm and the measures its rule reads (empty when absent)
+        **trial_fields(rep, host, hb, mins),
         # B246: the onn's own load (PRIVYHUB_ONN_SAMPLER=1; empty otherwise)
         **onn_fields(on),
         "sources": {"client_report": True, "keeper_row": bool(keeper), "wan_row": bool(wan), "game_log": bool(glog),
@@ -948,6 +1087,9 @@ def catchup(paths, now=None, out=print, settle_min=10.0):
     raw_line = []
     keep_raw(paths, now=now, out=raw_line.append)      # B232: every play session without a raw copy, backfill included
     out("catchup: %d added, %d skipped as not play; %s" % (len(play), len(rows) - len(play), raw_line[0]))
+    # B267: the home trial's one line, only once the table holds a trial session (none: today's output)
+    if any(r.get("trial_arm") in TRIAL_ARMS for r in read_table(paths.table)):
+        trial(paths, out=lambda s, _o=out: _o("catchup: " + s) if s.startswith("trial") else None)
     return len(play), len(rows) - len(play)
 
 
@@ -1354,7 +1496,8 @@ def minutes(paths, a, b, out=print):
 # --------------------------------------------------------------------------------------------------------- cli
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("cmd", choices=["ingest", "report", "minutes", "review", "catchup", "after-session", "add-device"])
+    ap.add_argument("cmd", choices=["ingest", "report", "minutes", "review", "catchup", "after-session", "add-device",
+                                    "trial"])
     ap.add_argument("--device", default="all", choices=["all", "tv", "handheld", "none"])
     ap.add_argument("args", nargs="*")
     ap.add_argument("--table")
@@ -1378,6 +1521,8 @@ def main(argv=None):
         review(paths, a.session)
     elif a.cmd == "catchup":
         catchup(paths, settle_min=a.settle_min)
+    elif a.cmd == "trial":
+        trial(paths)
     elif a.cmd == "after-session":
         after_session(paths, settle_min=a.settle_min)
     return 0
