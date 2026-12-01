@@ -27,8 +27,9 @@ E2 MEASURED, E3 / E4 CLOSED). The adopted environ is **TWENTY-ONE lines** (the t
 
 ## Verified State
 
-**The twenty-one adopted lines.** Each one is its own drop-in under
-`~/.config/systemd/user/privyhub-companion.service.d/`. `tools/e1_suite.py` `ADOPTED` lists the same twenty-one, and
+**The twenty-two lines: twenty-one adopted, and row 22 a test in progress (HOME_TRIAL_ON, 2026-12-01).** Each one is
+its own drop-in under `~/.config/systemd/user/privyhub-companion.service.d/`. `tools/e1_suite.py` `ADOPTED` lists the
+same twenty-two, and
 `e3_state.py --check` reads them back.
 
 | # | Line | Drop-in | Gate (record) |
@@ -54,6 +55,7 @@ E2 MEASURED, E3 / E4 CLOSED). The adopted environ is **TWENTY-ONE lines** (the t
 | 19 | `PRIVYHUB_STEP_HOLD_STARVED=1` | `step-hold.conf` | B233, the user's "Yes let's put on" (`ADOPT_STEP_HOLD_2026-11-29`) |
 | 20 | `PRIVYHUB_SHOWN_PACE=1` | `shown-pace.conf` | B243, kept at the user's "Keep" (`ONN_GUARD_2026-11-30`; counts `ONN_CONFIRM_D_2026-11-30`) |
 | 21 | `PRIVYHUB_PRESS_TIMING=1` | `press-timing.conf` | B234, kept at the user's "Keep" (same) |
+| 22 | `PRIVYHUB_HOME_TRIAL=fec` | `home-trial.conf` | B266, **a test in progress, not an adoption**: one arm drawn a direct-path tv session; read by `session_review.py trial` (`HOME_TRIAL_ON_2026-12-01`) |
 
 Records under `evidence/`. Line 10 implies the input hold, B6, B8, the `state` path, the stall signal and resume (B33
 live inside it); line 13 acts only on a remote-class session (floor start and climb, remote ladder, 7000 cap, WAN

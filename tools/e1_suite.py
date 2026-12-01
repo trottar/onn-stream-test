@@ -185,12 +185,15 @@ GAMECUBE = "PRIVYHUB_GAMECUBE=1"
 STEP_HOLD = "PRIVYHUB_STEP_HOLD_STARVED=1"
 # The two measuring switches (kept on 2026-11-30, the user's "Keep"; session A, ONN_GUARD_2026-11-30.md /
 # ONN_CONFIRM_D_2026-11-30.md): B243's shown pace and B234's press timing on the hub, each through its own drop-in
-# (shown-pace.conf, press-timing.conf); the adopted environ is exactly these twenty-one names
+# (shown-pace.conf, press-timing.conf); with HOME_TRIAL the environ is exactly these twenty-two names
 SHOWN_PACE = "PRIVYHUB_SHOWN_PACE=1"
 PRESS_TIMING = "PRIVYHUB_PRESS_TIMING=1"
+# HOME_TRIAL_ON (2026-12-01, session A, evidence/HOME_TRIAL_ON_2026-12-01.md): B266's home trial, A TEST IN
+# PROGRESS, NOT AN ADOPTION (home-trial.conf); the twenty-second line
+HOME_TRIAL = "PRIVYHUB_HOME_TRIAL=fec"
 ADOPTED = sorted([LIVE, INDEX, SNES_CORE, RECOVERY, SNES_CAPTURE, OVERLAY, IDENTITY, AUDIO_CODEC, LINK_REPORT,
                   LINK_RECOVERY, RESTART_FAST, RESTART_FAST_UNLOCK, REMOTE, STEP_IN_PLACE, VOD_LOG, PS2, N64, GAMECUBE,
-                  STEP_HOLD, SHOWN_PACE, PRESS_TIMING])
+                  STEP_HOLD, SHOWN_PACE, PRESS_TIMING, HOME_TRIAL])
 FLAG_NAMES = ["PRIVYHUB_ADAPTIVE_BITRATE_INJECT", "PRIVYHUB_ADAPTIVE_BITRATE_TOP", "PRIVYHUB_PS1_LOOK",
               "PRIVYHUB_NATIVE_PROFILE_ID", "PRIVYHUB_FEC_SCHEME"]
 RA_CFG = Path.home() / ".config/retroarch/config"

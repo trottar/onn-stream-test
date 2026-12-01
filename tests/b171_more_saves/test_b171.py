@@ -102,7 +102,7 @@ class Base(unittest.TestCase):
         os.environ.update(self.env)
         self.bars = json.dumps(pag.BARS, sort_keys=True)
         (self.tmp / "dropins").mkdir()                       # twenty-one made-up lines, never the hub's own
-        for i in range(21):
+        for i in range(22):
             (self.tmp / "dropins" / f"line{i:02d}.conf").write_text(f"[Service]\nEnvironment=PRIVYHUB_LINE{i:02d}=1\n")
         (self.tmp / "rules").mkdir()
         (self.tmp / "proj/data/games/retroarch/states/Beetle PSX HW").mkdir(parents=True)
