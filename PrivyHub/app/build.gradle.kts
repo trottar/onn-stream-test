@@ -1,3 +1,5 @@
+import java.security.MessageDigest
+
 plugins {
     alias(libs.plugins.android.application)
 }
@@ -123,4 +125,18 @@ dependencies {
     androidTestImplementation(
         libs.androidx.junit
     )
+}
+
+// B287 / B288: the overlay library, only when the build is given one: -Pprivyhub.overlayAar=<path to privyoverlay.aar>.
+// Absent = today: no library in the APK. Given: its sha256 must equal the pin in ../overlay/AAR_PIN, else the build stops.
+val overlayAar: String? = providers.gradleProperty("privyhub.overlayAar").orNull
+if (overlayAar != null) {
+    val aar = file(overlayAar)
+    val pin = rootProject.file("overlay/AAR_PIN").readLines().firstOrNull { it.isNotBlank() && !it.startsWith("#") }
+        ?.trim()?.split(Regex("\\s+"))?.firstOrNull()
+    val got = MessageDigest.getInstance("SHA-256").digest(aar.readBytes()).joinToString("") { "%02x".format(it) }
+    if (pin == null || got != pin) {
+        throw GradleException("overlay library: sha256 $got does not match the pin in overlay/AAR_PIN")
+    }
+    dependencies { implementation(files(aar)) }
 }

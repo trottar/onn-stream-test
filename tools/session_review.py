@@ -729,6 +729,9 @@ def build_row(start, end, rep, host, keeper, wan, glog, hb, hs, fr, rec, gaps, o
     rungs_at, steps = rung_times(start, end, (keeper or {}).get("start_rung"), (keeper or {}).get("rung_history"))
     path = wv("overlay_path") or ((keeper or {}).get("path_class"))
     path = {"direct": "remote-direct", "relayed": "remote-relayed"}.get(path, path)
+    # B289: an overlay session the hub found at home (PRIVYHUB_OVERLAY_HOME_START=1) reads overlay-home (no row = today)
+    if any(r.get("event") == "remote_config" and r.get("class") == "overlay-home" for _, r in rec):
+        path = "overlay-home"
     prof = None
     if rep.get("encoder_gop_frames") is not None:
         prof = "gop%s fec%s alpha%s %s" % (rep.get("encoder_gop_frames"), rep.get("fec_group_size") if rep.get("fec_enabled") else "off",

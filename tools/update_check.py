@@ -72,6 +72,8 @@ BREAKS = {
     "android-os": "the device maker's update; after: one stream, adb trust may need the box again",
     "packages": "most are not on the stream's path; a restart if the kernel or libc is in them",
     "firmware": "device firmware (fwupd); a restart; " + AFTER_STREAM,
+    "overlay-build": "the app's overlay library only (B286/B287): rebuild the .aar outside the tree, re-pin its "
+                     "hash, then a build for session A; nothing on the hub's stream",
 }
 
 
@@ -155,8 +157,11 @@ def jsonl(path):
 class Ctx:
     """Where things are and how they are read. Tests give made-up runners and folders; nothing on the network."""
 
-    def __init__(self, repo=REPO, runner=run, fetcher=fetch, now=None, opal=True, net=True, root="/"):
+    def __init__(self, repo=REPO, runner=run, fetcher=fetch, now=None, opal=True, net=True, root="/", toolchains=None):
         self.repo = repo
+        # B286: the overlay's build tools (outside the repo); a test's made-up root has none unless it gives one
+        self.toolchains = toolchains or (os.path.join(os.path.expanduser("~"), "privyhub_toolchains") if root == "/"
+                                         else os.path.join(root, "privyhub_toolchains"))
         self.run = runner
         self.fetch = fetcher if net else (lambda url, timeout=15: None)
         self.now = now or time.time()
@@ -565,9 +570,72 @@ def stack(ctx):
             pub = maven_latest(ctx, group, art)
         rows.append({"name": name, "kind": "android-dep", "installed": ver, "newest": pub, "security": False,
                      "how": "the build files' pin; %s" % ("Gradle's current" if name == "gradle" else "the Maven repository's newest stable")})
+    rows += build_tools(ctx)
     for r in rows:
         r["waiting"] = bool(r.get("newest") and newer(r["installed"], r["newest"]))
         r["breaks"] = BREAKS.get(r["kind"], "")
+    return rows
+
+
+def _json(ctx, url):
+    try:
+        return json.loads(ctx.fetch(url) or "")
+    except (TypeError, ValueError):
+        return None
+
+
+def go_vuln_fixed(ctx, module, installed):
+    """The Go vulnerability database's entries for a module whose fix is newer than `installed`: [ids]."""
+    idx = _json(ctx, "https://vuln.go.dev/index/modules.json") or []
+    for m in idx if isinstance(idx, list) else []:
+        if isinstance(m, dict) and m.get("path") == module:
+            return [v.get("id") for v in m.get("vulns") or [] if v.get("fixed") and newer(installed, v["fixed"])]
+    return []
+
+
+def build_tools(ctx):
+    """B286: the overlay's build tools in ~/privyhub_toolchains (none there: no rows) and the pinned overlay source."""
+    t = ctx.toolchains
+    if not t or not os.path.isdir(t):
+        return []
+    rows = []
+    gov = first_match(ctx.run([os.path.join(t, "go", "bin", "go"), "version"]), r"go version go([\d.]+)")
+    if gov:
+        pub = _json(ctx, "https://go.dev/dl/?mode=json")
+        newest = (pub[0].get("version") or "").replace("go", "") if isinstance(pub, list) and pub else None
+        rows.append({"name": "Go toolchain (overlay build)", "kind": "overlay-build", "installed": gov, "newest": newest or None,
+                     "security": False, "how": "go version; go.dev/dl's newest stable"})
+    ndks = sorted(glob.glob(os.path.join(t, "android-sdk", "ndk", "*", "source.properties")))
+    if ndks:
+        try:
+            ndk = first_match(open(ndks[-1]).read(), r"Pkg\.Revision\s*=\s*([\d.]+)")
+        except OSError:
+            ndk = None
+        xml = ctx.fetch("https://dl.google.com/android/repository/repository2-3.xml") or ""
+        stable = [v for v, body in re.findall(r'<remotePackage path="ndk;([\d.]+)">(.*?)</remotePackage>', xml, re.S)
+                  if 'channelRef ref="channel-0"' in body]
+        rows.append({"name": "Android NDK (overlay build)", "kind": "overlay-build", "installed": ndk,
+                     "newest": max(stable, key=vkey) if stable else None, "security": False,
+                     "how": "the NDK's source.properties; the SDK repository's newest stable"})
+    gm = os.path.join(t, "gopath", "bin", "gomobile")
+    if os.path.isfile(gm):
+        mv = first_match(ctx.run([os.path.join(t, "go", "bin", "go"), "version", "-m", gm]),
+                         r"mod\s+golang\.org/x/mobile\s+(\S+)")
+        latest = (_json(ctx, "https://proxy.golang.org/golang.org/x/mobile/@latest") or {}).get("Version")
+        rows.append({"name": "gomobile / gobind (overlay build)", "kind": "overlay-build", "installed": mv,
+                     "newest": latest, "security": False, "how": "go version -m; the Go module proxy's latest"})
+    try:
+        gomod = open(os.path.join(ctx.repo, "PrivyHub", "overlay", "go.mod")).read()
+    except OSError:
+        gomod = ""
+    pin = first_match(gomod, r"tailscale\.com\s+v([\d.]+)\b")
+    if pin:
+        latest = ((_json(ctx, "https://proxy.golang.org/tailscale.com/@latest") or {}).get("Version") or "").lstrip("v")
+        vulns = go_vuln_fixed(ctx, "tailscale.com", pin)
+        rows.append({"name": "the overlay's source (pinned, overlay build)", "kind": "overlay-build", "installed": pin,
+                     "newest": latest or None, "security": bool(vulns),
+                     "how": "PrivyHub/overlay/go.mod; the Go module proxy; vuln.go.dev (a fix newer than the pin = security%s)"
+                            % (": " + ", ".join(vulns) if vulns else "")})
     return rows
 
 

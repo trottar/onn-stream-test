@@ -279,6 +279,12 @@ open class NativeStreamActivity :
     private var sessionStartedAtNs =
         0L
 
+    // B288: the overlay built into the app, only with debug.privyhub.overlay_in_app=1 (false = today)
+    private val overlayInApp: Boolean by lazy { OverlayInApp.enabledFromSystem() }
+    @Volatile
+    private var overlayChoice: OverlayInApp.Choice? = null
+    private var overlayChoosing = false
+
     @Volatile
     private var cachedSessionReport:
         String? =
@@ -686,6 +692,22 @@ open class NativeStreamActivity :
         if (host.isBlank()) {
             statusView.text =
                 "Native stream unavailable: companion host is not configured."
+            return
+        }
+
+        // B288: with debug.privyhub.overlay_in_app=1 only, the path is chosen first (absent = today: not read again)
+        if (overlayChoice == null && overlayInApp) {
+            if (overlayChoosing) return
+            overlayChoosing = true
+            statusView.text = "Finding the hub…"
+            OverlayGate.ensure(this, host) { choice ->
+                overlayChoosing = false
+                overlayChoice = choice
+                if (choice.path == "overlay_in_app") {
+                    intent.putExtra(EXTRA_COMPANION_HOST, choice.dialHost)
+                }
+                if (!isFinishing && !isDestroyed) startSession(surface)
+            }
             return
         }
 
@@ -2553,6 +2575,13 @@ open class NativeStreamActivity :
         // B247: the display's active mode, and whether it changed in the session
         noteDisplayMode()
         displayModeLog.report()?.let { root.put("display_mode", it) }
+
+        // B288: the path chosen at the start and why (null = today: no key)
+        overlayChoice?.let { c ->
+            root.put("path", c.path)
+            root.put("path_why", c.why)
+            if (c.path == "overlay_in_app") root.put("overlay_conn", OverlayRuntime.conn())
+        }
 
         // B243: the time between frames shown (null: no key); B261: on unless the property is 0, and why
         shownPace?.let { sp -> root.put("shown_pace", sp.report()) }

@@ -969,10 +969,28 @@ class MainActivity : AppCompatActivity() {
     // is on and one is set; else the stored companion host (today).
     private fun getCompanionHost(): String {
 
-        return PrivyHubIdentity.effectiveHost(
+        val host = PrivyHubIdentity.effectiveHost(
             this,
             getStoredCompanionHost()
         )
+        // B288: loopback only while the in-app overlay path is active (the property absent = today: never)
+        return if (overlayInApp) com.safeiot.privyhub.streaming.OverlayRuntime.hostFor(host, true) else host
+    }
+
+    // B288: the overlay built into the app, only with debug.privyhub.overlay_in_app=1 (false = today)
+    private val overlayInApp: Boolean by lazy { com.safeiot.privyhub.streaming.OverlayInApp.enabledFromSystem() }
+    private var overlayGateRunning = false
+
+    // B288: the menus' path, chosen at each resume while the property is set; the stream chooses again at its start
+    private fun refreshOverlayPath() {
+        if (!overlayInApp || overlayGateRunning) return
+        val stored = PrivyHubIdentity.effectiveHost(this, getStoredCompanionHost())
+        if (stored.isBlank()) return
+        overlayGateRunning = true
+        com.safeiot.privyhub.streaming.OverlayGate.ensure(this, stored) { choice ->
+            overlayGateRunning = false
+            if (choice.path == "overlay_in_app") refreshCurrentGameLibraryView()
+        }
     }
 
 
@@ -1204,6 +1222,19 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
         )
+
+        // B288: the open-source licences, when the overlay library is in this APK (looked up, not loaded)
+        if (com.safeiot.privyhub.streaming.ReflectiveOverlayLibrary.present(classLoader)) {
+            container.addView(
+                Button(this).apply {
+                    text = "Open-source licences"
+                    setOnClickListener {
+                        startActivity(Intent(this@MainActivity, com.safeiot.privyhub.OpenSourceNoticesActivity::class.java))
+                    }
+                },
+                ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            )
+        }
 
         container.addView(
             Button(this).apply {
@@ -16682,6 +16713,8 @@ private fun requestGameStateAction(
     override fun onResume() {
 
         super.onResume()
+
+        refreshOverlayPath()   // B288: nothing unless debug.privyhub.overlay_in_app=1
 
         playbackUiHandler.postDelayed(
             {

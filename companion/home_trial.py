@@ -27,6 +27,7 @@ Nothing goes to the screen.
 from __future__ import annotations
 
 import json
+import sys
 import os
 import random
 import threading
@@ -115,6 +116,13 @@ class HomeTrial:
         if any((self._environ.get(k) or "").strip() for k in SCHEME_ENVS):
             return "a scheme line is set"
         if client_ip is None or self._is_overlay(client_ip):
+            # B289: an overlay session at home (overlay-home) starts like home but is never drawn; said so
+            home = sys.modules.get("overlay_home")
+            shared = getattr(home, "SHARED", None) if home is not None else None
+            if client_ip is not None and shared is not None:
+                reading = shared.last_for(client_ip)
+                if reading is not None and reading.get("at_home"):
+                    return "not the direct path: an overlay session at home (overlay-home, B289), never drawn"
             return "not the direct path"
         cls = self._classes.get(str(client_ip))
         if cls is None:

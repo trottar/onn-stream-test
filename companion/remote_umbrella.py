@@ -16,6 +16,13 @@ individual line wins (present, any value): its module keeps its own object for e
 One `remote_config` row per session (the class, each line in force or not, why). **Absent = today**: nothing imports
 this module.
 
+B289: `PRIVYHUB_OVERLAY_HOME_START=1` (only with the umbrella): an overlay session that the hub's own overlay client
+shows to be at home (`overlay_home`: direct, a private far end on the hub's upstream network, one ping under its
+bound) is class `overlay-home`: the lan class's lines (the four not in force; B258's lan start rung if set), so it
+takes the direct path's start rung and ladder rule. Any other overlay session, or a failed read, is as before. The
+reading is made before the start (a few hundred ms; at most the read's timeouts) and its row says why. Absent, or any
+other value = today: `overlay_home` is not imported.
+
 B258: `PRIVYHUB_LAN_START_RUNG=<5000|5500|6000|floor>` (only with the umbrella, and only while the start rung is the
 umbrella's own -- no explicit `PRIVYHUB_START_RUNG`): a **lan** session starts at that rung of the ladder's validated
 list (5000-7000) instead of 7000, and climbs by the ladder's own rule, exactly as G8-S2's start rung did on the LAN;
@@ -37,6 +44,8 @@ import start_rung as sr
 
 FLAG_ENV = "PRIVYHUB_REMOTE"
 LAN_START_ENV = "PRIVYHUB_LAN_START_RUNG"     # B258
+HOME_START_ENV = "PRIVYHUB_OVERLAY_HOME_START"     # B289
+CLASS_HOME = "overlay-home"                        # B289
 LADDER, START, CAP, TELEMETRY = ("PRIVYHUB_REMOTE_LADDER", "PRIVYHUB_START_RUNG", "PRIVYHUB_REMOTE_RUNG_CAP",
                                  "PRIVYHUB_WAN_TELEMETRY")
 LINES = {LADDER: "1", START: "floor", CAP: "7000", TELEMETRY: "1"}     # G4-S4's four
@@ -48,6 +57,8 @@ WHY = {
     CLASS_LAN: "not an overlay address: the LAN, today's behaviour (the four not in force)",
     lrw.SET_DIRECT: "an overlay address, the provider's path direct: the four as G4-S4",
     lrw.SET_RELAYED: "an overlay address, the provider's path relayed: the four as G4-S4",
+    "overlay-home": ("an overlay address, but the hub's overlay client shows the peer at home (direct, a private far "
+                     "end on the hub's upstream network, a short ping): the direct path's start rung and ladder (B289)"),
     lrw.SET_UNKNOWN: ("an overlay address, the path not known (no-peer / none / unread): the four as G4-S4; the start "
                       "rung's floor is the safe start on an unknown path"),
 }
@@ -108,6 +119,14 @@ class RemoteUmbrella:
                 self.lan_start_note = "ignored: not floor or a LAN rung below 7000 (%s)" % list(sr.LAN_LIST[:-1])
         self.telemetry: Any = None
         self.telemetry_note = "not built yet (the first remote session builds it)"
+        # B289: an overlay session at home starts like home (None = today: overlay_home not imported)
+        self.home: Any = None
+        self.home_raw = (environ.get(HOME_START_ENV) or "").strip()
+        if self.home_raw == "1":
+            try:
+                self.home = importlib.import_module("overlay_home").shared_from_environ(environ)
+            except Exception:
+                self.home = None
         self._cap_row_written = False
         self._status_wrapped = False
         self.session = 0
@@ -126,6 +145,8 @@ class RemoteUmbrella:
                                      **({"note": self.lan_start_note} if self.lan_start_note else {})}
             if self.lan_start is not None:
                 out["lan"] = f"today's but the start rung ({self.lan_start_raw[:16]})"
+        if self.home_raw:           # B289: only when the line is present
+            out["overlay_home_start"] = {"requested": self.home_raw[:8], "in_force": self.home is not None}
         return out
 
     def _in_force(self, remote: bool) -> dict[str, Any]:
@@ -147,10 +168,12 @@ class RemoteUmbrella:
                 out[k] = {"in_force": remote, "how": f"implied {LINES[k]}"}
         return out
 
-    def _row(self, cls: str, session: int) -> None:
-        row = {"class": cls, "session": session, "lines": self._in_force(cls != CLASS_LAN), "why": WHY[cls]}
-        if cls == CLASS_LAN and self.lan_start is not None:      # B258
+    def _row(self, cls: str, session: int, home: dict[str, Any] | None = None) -> None:
+        row = {"class": cls, "session": session, "lines": self._in_force(cls in REMOTE_CLASSES), "why": WHY[cls]}
+        if cls in (CLASS_LAN, CLASS_HOME) and self.lan_start is not None:      # B258 (B289: overlay-home too)
             row["lan_start_rung"] = self.lan_start_raw[:16]
+        if home is not None:        # B289: the reading, no address in it
+            row["overlay_home"] = {k: home.get(k) for k in ("at_home", "why", "rtt_ms", "direct", "private", "upstream")}
         with self._lock:
             self.rows += 1
         try:
@@ -179,18 +202,32 @@ class RemoteUmbrella:
                 self.cls = CLASS_LAN
                 self._row(CLASS_LAN, session)
                 return CLASS_LAN
+            home = None
+            if self.home is not None:       # B289: at home -> the lan class's lines, class overlay-home
+                try:
+                    home = self.home.read(client_ip)
+                except Exception:
+                    home = {"at_home": False, "why": "unread"}
+                if home.get("at_home"):
+                    self._to_lan()
+                    if self.lan_start is not None:
+                        self.live.START_RUNG = self.lan_start
+                        self.native.START_RUNG = self.lan_start
+                    self.cls = CLASS_HOME
+                    self._row(CLASS_HOME, session, home=home)
+                    return CLASS_HOME
             self._to_remote()
             self.cls = lrw.SET_UNKNOWN
             if self._threaded:
-                threading.Thread(target=self._read_path, args=(session,), name="PrivyHub-Remote-Path",
+                threading.Thread(target=self._read_path, args=(session, home), name="PrivyHub-Remote-Path",
                                  daemon=True).start()
             else:
-                self._read_path(session)
+                self._read_path(session, home)
             return lrw.SET_UNKNOWN
         except Exception:
             return lrw.SET_UNKNOWN
 
-    def _read_path(self, session: int) -> None:
+    def _read_path(self, session: int, home: dict[str, Any] | None = None) -> None:
         try:
             path = self._overlay_path()
         except Exception:
@@ -199,7 +236,7 @@ class RemoteUmbrella:
         with self._lock:
             if session == self.session:
                 self.cls = cls
-        self._row(cls, session)
+        self._row(cls, session, home=home)
 
     def _to_remote(self) -> None:
         live, native = self.live, self.native

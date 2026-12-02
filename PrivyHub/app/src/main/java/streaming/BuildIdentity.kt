@@ -33,6 +33,9 @@ object BuildIdentity {
         "debug.privyhub.mapping_picture",
         "debug.privyhub.n64_card_top",
         "debug.privyhub.opus_decode",
+        "debug.privyhub.overlay_control_url",
+        "debug.privyhub.overlay_hub",
+        "debug.privyhub.overlay_in_app",
         "debug.privyhub.pad_slots",
         "debug.privyhub.paused_bar_fit",
         "debug.privyhub.player_prompt",
@@ -49,6 +52,8 @@ object BuildIdentity {
         "debug.privyhub.wifi_lock",
     )
 
+    // B288: a node name or a server address is never written; the report says only "set"
+    private val VALUE_HIDDEN = setOf("debug.privyhub.overlay_control_url", "debug.privyhub.overlay_hub")
     private val PLAIN = Regex("^[A-Za-z0-9_.-]{1,24}$")
 
     val appVersion: String get() = BuildConfig.VERSION_NAME
@@ -78,7 +83,7 @@ object BuildIdentity {
         for (name in DEBUG_PROPERTIES) {
             val v = try { get(name)?.trim() } catch (_: Throwable) { null }
             if (v.isNullOrEmpty()) continue
-            out[name] = if (PLAIN.matches(v)) v else "set"
+            out[name] = if (PLAIN.matches(v) && name !in VALUE_HIDDEN) v else "set"
         }
         return out
     }
