@@ -8,6 +8,7 @@ import android.os.Looper
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.util.Log
 import java.io.File
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -44,7 +45,15 @@ object OverlayInApp {
 
     data class Choice(val path: String, val why: String, val dialHost: String)
 
-    fun parse(value: String?): Boolean = value?.trim() == "1"
+    fun parse(value: String?): Boolean = mode(value) != 0
+
+    /**
+     * 0 = absent (today); 1 = the in-app node when the hub's local address is silent; 2 = for measuring (B292): the
+     * in-app node whenever the stored host is local, even while the Tailscale app is up or the hub answers locally.
+     */
+    fun mode(value: String?): Int = when (value?.trim()) { "1" -> 1; "2" -> 2; else -> 0 }
+
+    fun modeFromSystem(): Int = mode(prop(PROPERTY))
 
     private fun prop(name: String): String? =
         try {
@@ -74,14 +83,53 @@ object OverlayInApp {
      * VPN (the system's overlay app) carries the device's traffic now: a local host that answers through it is the
      * system app's path (its routes to the hub's network), not the direct one.
      */
-    fun choose(storedHost: String, vpnUp: Boolean = false, lanAnswers: (String) -> Boolean): Choice {
+    fun choose(storedHost: String, vpnUp: Boolean = false, measure: Boolean = false,
+               lanAnswers: (String) -> Boolean): Choice {
         val h = storedHost.trim()
         if (isOverlayHost(h)) return Choice("overlay_system", "host_is_overlay", h)
         if (!isLocalHost(h)) return Choice("direct", "host_not_local", h)
+        if (measure) return Choice("overlay_in_app", "measure", LOOPBACK)   // B292: value 2, no probe
         if (lanAnswers(h)) return if (vpnUp) Choice("overlay_system", "lan_answered_through_vpn", h)
                                   else Choice("direct", "lan_answered", h)
         return Choice("overlay_in_app", "lan_silent", LOOPBACK)
     }
+
+    /**
+     * B292: the device's interfaces as the library's JSON (Java's NetworkInterface, as the overlay's Android client
+     * sends them), so the node never asks the kernel over netlink. "" when they cannot be read.
+     */
+    fun interfacesJson(): String =
+        try {
+            val out = org.json.JSONArray()
+            for (nif in java.util.Collections.list(java.net.NetworkInterface.getNetworkInterfaces())) {
+                try {
+                    val addrs = org.json.JSONArray()
+                    for (ia in nif.interfaceAddresses) {
+                        val host = ia.address?.hostAddress ?: continue
+                        addrs.put(org.json.JSONObject().put("ip", host).put("prefixLen", ia.networkPrefixLength.toInt()))
+                    }
+                    out.put(org.json.JSONObject().put("name", nif.name).put("index", nif.index).put("mtu", nif.mtu)
+                        .put("up", nif.isUp).put("broadcast", nif.supportsMulticast()).put("loopback", nif.isLoopback)
+                        .put("pointToPoint", nif.isPointToPoint).put("multicast", nif.supportsMulticast())
+                        .put("addrs", addrs))
+                } catch (_: Exception) {
+                }
+            }
+            out.toString()
+        } catch (_: Throwable) {
+            ""
+        }
+
+    /** B292: the default route's interface and gateway from Android's LinkProperties ("" when not known). */
+    fun defaultRoute(context: android.content.Context): Pair<String, String> =
+        try {
+            val cm = context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+            val lp = cm.getLinkProperties(cm.activeNetwork)
+            val gw = lp?.routes?.firstOrNull { it.isDefaultRoute && it.gateway != null }?.gateway?.hostAddress.orEmpty()
+            Pair(lp?.interfaceName.orEmpty(), gw)
+        } catch (_: Throwable) {
+            Pair("", "")
+        }
 
     /** True when a VPN transport is up (the system's overlay app); false when it cannot be read. */
     fun vpnUp(context: android.content.Context): Boolean =
@@ -132,6 +180,11 @@ object OverlayInApp {
 
 /** The library seen from Kotlin; the real one is reached by reflection so that, with the property absent, it is never loaded. */
 interface OverlayLibrary {
+    /** B292: the node's folders under the app's files; returns its state folder. */
+    fun prepare(filesDir: String): String
+    /** B292: the device's interfaces (JSON); returns how many. */
+    fun setInterfaces(json: String): Int
+    fun setDefaultRoute(ifName: String, gateway: String)
     fun start(stateDir: String, controlUrl: String, nodeName: String, hubName: String)
     /** null = up and the hub found; else the error's kind (`sign_in_needed`, `sign_in_refused`, `hub_not_found`, `timeout`, `error`). */
     fun waitUp(timeoutMs: Long): String?
@@ -155,6 +208,18 @@ class ReflectiveOverlayLibrary : OverlayLibrary {
         } catch (e: java.lang.reflect.InvocationTargetException) {
             throw (e.targetException ?: e)
         }
+
+    private fun callStatic(name: String, vararg args: Any?): Any? =
+        try {
+            Class.forName("hub.privy.privyoverlay.Privyoverlay").methods
+                .first { it.name == name && it.parameterTypes.size == args.size }.invoke(null, *args)
+        } catch (e: java.lang.reflect.InvocationTargetException) {
+            throw (e.targetException ?: e)
+        }
+
+    override fun prepare(filesDir: String): String = callStatic("prepare", filesDir) as String
+    override fun setInterfaces(json: String): Int = (callStatic("setInterfaces", json) as Long).toInt()
+    override fun setDefaultRoute(ifName: String, gateway: String) { callStatic("setDefaultRoute", ifName, gateway) }
 
     override fun start(stateDir: String, controlUrl: String, nodeName: String, hubName: String) {
         call("start", stateDir, controlUrl, nodeName, hubName)
@@ -221,8 +286,17 @@ object OverlayRuntime {
         }
     }
 
+    /** The log tag for the overlay's reason codes and states (never an address, a link or a name). */
+    const val TAG = "PrivyHubOverlay"
+
+    /** B292: the last failure's code, for the next report; cleared once a report carries it. */
+    @Volatile var lastFailure: String? = null
+
+    fun takeLastFailure(): String? { val f = lastFailure; lastFailure = null; return f }
+
     fun kindOf(message: String?): String {
         val m = message.orEmpty()
+        Regex("\\[([a-z_]+)\\]").find(m)?.let { return it.groupValues[1] }   // the library's own code
         return when {
             m.contains("sign-in needed") -> "sign_in_needed"
             m.contains("sign-in refused") -> "sign_in_refused"
@@ -233,9 +307,13 @@ object OverlayRuntime {
         }
     }
 
+    /** What the device says about its network, given to the library before each start (B292). */
+    class Platform(val interfacesJson: () -> String, val defaultRoute: () -> Pair<String, String>)
+
     /** Blocking (a worker thread): the node up, the hub found, the forwarders running. */
     @Synchronized
-    fun bringUp(stateDir: File, hubName: String, controlUrl: String, waitMs: Long): Outcome {
+    fun bringUp(filesDir: File, hubName: String, controlUrl: String, waitMs: Long,
+                platform: Platform = Platform({ "" }, { Pair("", "") })): Outcome {
         if (hubName.isBlank()) return Outcome.Failed("no_hub_name")
         val l = try {
             lib ?: libraryFactory().also { lib = it; libraryLoads++ }
@@ -244,17 +322,25 @@ object OverlayRuntime {
         }
         if (!started) {
             try {
-                stateDir.mkdirs()
-                l.start(stateDir.absolutePath, controlUrl, OverlayInApp.NODE_NAME, hubName)
+                val stateDir = l.prepare(filesDir.absolutePath)
+                val n = l.setInterfaces(platform.interfacesJson())
+                if (n == 0) return Outcome.Failed("no_interfaces")
+                val (ifName, gw) = platform.defaultRoute()
+                l.setDefaultRoute(ifName, gw)
+                l.start(stateDir, controlUrl, OverlayInApp.NODE_NAME, hubName)
                 started = true
             } catch (e: Throwable) {
-                if (kindOf(e.message) != "already_started") return Outcome.Failed("start_" + kindOf(e.message))
+                if (kindOf(e.message) != "already_started") return Outcome.Failed(kindOf(e.message))
                 started = true
             }
         }
         when (val kind = l.waitUp(waitMs)) {
             null -> {}
-            "sign_in_needed" -> return Outcome.NeedsSignIn(l.signInQr(512), l.signInLink())
+            "sign_in_needed" -> {
+                // B293: a sign-in with no code to show is a code of its own, never an empty sign-in screen
+                val qr = l.signInQr(512) ?: return Outcome.Failed("no_sign_in_code")
+                return Outcome.NeedsSignIn(qr, l.signInLink())
+            }
             else -> return Outcome.Failed(kind)
         }
         if (!forwarding) {
@@ -284,7 +370,7 @@ object OverlayRuntime {
     /** Tests only. */
     @Synchronized
     fun resetForTest() {
-        lib = null; started = false; forwarding = false; active = false; libraryLoads = 0
+        lib = null; started = false; forwarding = false; active = false; libraryLoads = 0; lastFailure = null
     }
 }
 
@@ -295,38 +381,64 @@ object OverlayRuntime {
  */
 object OverlayGate {
     private const val WAIT_MS = 8000L
+    private const val SLOW_CONTROL_WAIT_MS = 20_000L
     private const val SIGN_IN_WAIT_MS = 5L * 60L * 1000L
 
     fun ensure(activity: Activity, storedHost: String, done: (OverlayInApp.Choice) -> Unit) {
         val ui = Handler(Looper.getMainLooper())
         Thread({
-            val first = OverlayInApp.choose(storedHost, OverlayInApp.vpnUp(activity)) { OverlayInApp.lanProbe(it) }
+            val measure = OverlayInApp.modeFromSystem() == 2
+            val first = OverlayInApp.choose(storedHost, OverlayInApp.vpnUp(activity), measure) { OverlayInApp.lanProbe(it) }
             if (first.path != "overlay_in_app") {
                 OverlayRuntime.setDirect()
                 ui.post { done(first) }
                 return@Thread
             }
-            val dir = File(activity.filesDir, OverlayInApp.STATE_DIR)
+            val files = activity.filesDir
             val hub = OverlayInApp.hubNameFromSystem(storedHost)
             val url = OverlayInApp.controlUrlFromSystem()
-            var outcome = OverlayRuntime.bringUp(dir, hub, url, WAIT_MS)
+            val platform = OverlayRuntime.Platform({ OverlayInApp.interfacesJson() }, { OverlayInApp.defaultRoute(activity) })
+            Log.i(OverlayRuntime.TAG, "start path=overlay_in_app why=${first.why}")
+            var outcome = OverlayRuntime.bringUp(files, hub, url, WAIT_MS, platform)
+            // a slow first answer from the sign-in server: one longer wait before the code is final
+            if (outcome is OverlayRuntime.Outcome.Failed && outcome.why == "control_unreachable")
+                outcome = OverlayRuntime.bringUp(files, hub, url, SLOW_CONTROL_WAIT_MS, platform)
             var dialog: AlertDialog? = null
             val deadline = System.currentTimeMillis() + SIGN_IN_WAIT_MS
+            var said = false
             while (outcome is OverlayRuntime.Outcome.NeedsSignIn && System.currentTimeMillis() < deadline) {
                 val o = outcome
-                if (dialog == null) ui.post { if (!activity.isFinishing) dialog = signInDialog(activity, o).also { it.show() } }
-                outcome = OverlayRuntime.bringUp(dir, hub, url, 2000L)
+                if (!said) { Log.i(OverlayRuntime.TAG, "state=sign_in_needed code_shown=${o.qrPng != null}"); said = true }
+                if (dialog == null) ui.post { if (!activity.isFinishing && dialog == null) dialog = signInDialog(activity, o).also { it.show() } }
+                outcome = OverlayRuntime.bringUp(files, hub, url, 2000L, platform)
             }
-            val result = when (outcome) {
-                is OverlayRuntime.Outcome.Ready -> first
-                is OverlayRuntime.Outcome.NeedsSignIn -> OverlayInApp.Choice("direct", "overlay_sign_in_not_done", storedHost)
-                is OverlayRuntime.Outcome.Failed -> OverlayInApp.Choice("direct", "overlay_" + outcome.why, storedHost)
+            val code = when (outcome) {
+                is OverlayRuntime.Outcome.Ready -> null
+                is OverlayRuntime.Outcome.NeedsSignIn -> "sign_in_not_done"
+                is OverlayRuntime.Outcome.Failed -> outcome.why
+            }
+            val result = if (code == null) first else OverlayInApp.Choice("direct", "overlay_$code", storedHost)
+            if (code == null) Log.i(OverlayRuntime.TAG, "state=ready conn=${OverlayRuntime.conn()}")
+            else {
+                // B292: never silent: the code in the log, on the TV, and in the next report
+                Log.w(OverlayRuntime.TAG, "start failed code=$code")
+                OverlayRuntime.lastFailure = code
             }
             ui.post {
                 dialog?.dismiss()
+                if (code != null && !activity.isFinishing) failedLine(activity, code)
                 done(result)
             }
         }, "overlay-gate").start()
+    }
+
+    /** The plain line on the TV when the private network could not start: a short code, no address, no link. */
+    fun failedLine(activity: Activity, code: String) {
+        AlertDialog.Builder(activity)
+            .setTitle("Private network not started")
+            .setMessage("PrivyHub could not start its own connection to the hub. Code: $code")
+            .setPositiveButton("OK", null)
+            .show()
     }
 
     private fun signInDialog(activity: Activity, o: OverlayRuntime.Outcome.NeedsSignIn): AlertDialog {

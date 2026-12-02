@@ -11,10 +11,14 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"tailscale.com/net/netmon"
 )
 
 type fakeBackend struct {
@@ -161,6 +165,28 @@ func TestStartErrorTextWithheld(t *testing.T) {
 	if err == nil || strings.Contains(err.Error(), "192.0.2.7") || strings.Contains(err.Error(), "https://") {
 		t.Fatalf("start error leaks: %v", err)
 	}
+}
+
+// B293: a sign-in wanted but no link from the coordination server is a code, never an empty sign-in screen.
+func TestNoSignInCodeIsACode(t *testing.T) {
+	n, made := newFakeNode(t)
+	if err := n.Start(t.TempDir(), "", "privyhub-app", "privyhub"); err != nil {
+		t.Fatal(err)
+	}
+	(*made)[0].set(nodeState{backend: stateNeedsLogin})
+	err := n.WaitUp(100)
+	if !errors.Is(err, ErrNoSignInCode) || !strings.Contains(err.Error(), "[control_unreachable]") {
+		t.Fatalf("want no sign-in code, got %v", err)
+	}
+	if n.SignInLink() != "" {
+		t.Fatal("a link from nowhere")
+	}
+	// the link arrives late: sign-in needed as before
+	(*made)[0].set(nodeState{backend: stateNeedsLogin, authURL: "https://login.example/a/0123456789"})
+	if err := n.WaitUp(100); !errors.Is(err, ErrSignInNeeded) {
+		t.Fatalf("want sign-in needed, got %v", err)
+	}
+	_ = n.Stop()
 }
 
 func TestSignInNeededThenRefused(t *testing.T) {
@@ -426,5 +452,102 @@ func TestSignInQR(t *testing.T) {
 	b := n.SignInQR(256)
 	if len(b) < 8 || string(b[1:4]) != "PNG" {
 		t.Fatalf("not a PNG (%d bytes)", len(b))
+	}
+}
+
+func TestParseInterfaces(t *testing.T) {
+	js := `[{"name":"wlan0","index":3,"mtu":1500,"up":true,"broadcast":true,"multicast":true,
+	  "addrs":[{"ip":"192.0.2.10","prefixLen":24},{"ip":"fe80::1%wlan0","prefixLen":64},{"ip":"bad","prefixLen":1}]},
+	 {"name":"lo","index":1,"mtu":65536,"up":true,"loopback":true,"addrs":[{"ip":"127.0.0.1","prefixLen":99}]},
+	 {"name":"","index":9}]`
+	list, err := parseInterfaces(js)
+	if err != nil || len(list) != 2 {
+		t.Fatalf("%v %d", err, len(list))
+	}
+	w := list[0]
+	if w.Name != "wlan0" || w.Index != 3 || w.MTU != 1500 || w.Flags&net.FlagUp == 0 || w.Flags&net.FlagLoopback != 0 {
+		t.Fatalf("wlan0 %+v", w.Interface)
+	}
+	if len(w.AltAddrs) != 2 {
+		t.Fatalf("addrs %v", w.AltAddrs)
+	}
+	if n, ok := w.AltAddrs[0].(*net.IPNet); !ok || n.String() != "192.0.2.10/24" {
+		t.Fatalf("ipnet %v", w.AltAddrs[0])
+	}
+	if a, ok := w.AltAddrs[1].(*net.IPAddr); !ok || a.Zone != "wlan0" {
+		t.Fatalf("zoned %v", w.AltAddrs[1])
+	}
+	if a, ok := list[1].AltAddrs[0].(*net.IPAddr); !ok || list[1].Flags&net.FlagLoopback == 0 || a.IP.String() != "127.0.0.1" {
+		t.Fatalf("lo %v", list[1].AltAddrs)
+	}
+	if l, err := parseInterfaces("  "); err != nil || l != nil {
+		t.Fatal("empty")
+	}
+	for _, bad := range []string{"wlan0", "{", "[1,2"} {
+		if _, err := parseInterfaces(bad); err == nil {
+			t.Fatalf("%q accepted", bad)
+		}
+	}
+}
+
+func TestSetInterfacesFeedsTheMonitor(t *testing.T) {
+	n, err := SetInterfaces(`[{"name":"wlan0","index":3,"mtu":1500,"up":true,"addrs":[{"ip":"192.0.2.10","prefixLen":24}]}]`)
+	if err != nil || n != 1 || !InterfacesGiven() {
+		t.Fatal(n, err)
+	}
+	got, err := netmon.GetInterfaceList()
+	if err != nil || len(got) != 1 || got[0].Name != "wlan0" {
+		t.Fatalf("the monitor's list %v %v", got, err)
+	}
+	if _, err := SetInterfaces("nope"); err == nil {
+		t.Fatal("bad json accepted")
+	}
+	if got, _ := netmon.GetInterfaceList(); len(got) != 1 {
+		t.Fatal("a bad list replaced the good one")
+	}
+}
+
+func TestPrepareFolders(t *testing.T) {
+	for _, k := range []string{"HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "TMPDIR"} {
+		t.Setenv(k, os.Getenv(k)) // restored after the test
+	}
+	dir := t.TempDir()
+	base, err := Prepare(dir)
+	if err != nil || base != filepath.Join(dir, "overlay") {
+		t.Fatal(base, err)
+	}
+	for k, sub := range map[string]string{"HOME": "home", "XDG_CONFIG_HOME": "config", "XDG_CACHE_HOME": "cache", "TMPDIR": "tmp"} {
+		if os.Getenv(k) != filepath.Join(base, sub) {
+			t.Fatalf("%s = %q", k, os.Getenv(k))
+		}
+		if st, err := os.Stat(filepath.Join(base, sub)); err != nil || !st.IsDir() || st.Mode().Perm() != 0o700 {
+			t.Fatalf("%s folder %v", sub, err)
+		}
+	}
+	if d, _ := os.UserCacheDir(); d != filepath.Join(base, "cache") {
+		t.Fatalf("cache dir %q", d)
+	}
+	if _, err := Prepare(" "); err == nil {
+		t.Fatal("empty accepted")
+	}
+}
+
+func TestStartCodes(t *testing.T) {
+	for in, want := range map[string]string{
+		"netlinkrib: permission denied":                            "netlink_denied",
+		"route ip+net: netlinkrib: permission denied":              "netlink_denied",
+		"mkdir /data/x: permission denied":                         "state_dir",
+		"open /x/tailscaled.state: read-only file system":          "state_dir",
+		"listen udp 192.0.2.1:41641: bind: address already in use": "port_in_use",
+		"something odd at 192.0.2.1":                               "start_other",
+	} {
+		if got := startCode(errors.New(in)); got != want {
+			t.Fatalf("%q -> %q, want %q", in, got, want)
+		}
+	}
+	n := newNodeWith(func() backend { return &fakeBackend{failAt: "start"} })
+	err := n.Start(t.TempDir(), "", "a", "privyhub")
+	if err == nil || err.Error() != "overlay: start failed [start_other]" {
+		t.Fatalf("%v", err)
 	}
 }

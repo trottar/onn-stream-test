@@ -1189,9 +1189,11 @@ class MainActivity : AppCompatActivity() {
         // on (the hub's tailnet name, off-site); empty = the companion host.
         val hubHostInput =
             EditText(this).apply {
+                // B296: no suggestions (nothing left composing), the Done key, no full-screen editor
                 inputType =
-                    InputType.TYPE_CLASS_TEXT or
-                        InputType.TYPE_TEXT_VARIATION_URI
+                    com.safeiot.privyhub.identity.HubHostField.INPUT_TYPE
+                imeOptions =
+                    com.safeiot.privyhub.identity.HubHostField.IME_OPTIONS
                 setSingleLine(true)
                 hint =
                     "Hub host (identity v2; empty = companion host)"
@@ -1281,6 +1283,9 @@ class MainActivity : AppCompatActivity() {
                 .create()
 
 
+        // B296: the clear line was shown at a first Save (this dialog only)
+        var hubHostClearAsked = false
+
         dialog.setOnShowListener {
 
             dialog.getButton(
@@ -1328,6 +1333,23 @@ class MainActivity : AppCompatActivity() {
 
                     hubHostInput.error =
                         "Enter only a hostname or IP address"
+
+                    return@setOnClickListener
+                }
+
+                // B296: a set Hub host is never cleared by one press: the line first, then a second Save
+                if (
+                    com.safeiot.privyhub.identity.HubHostField.step(
+                        PrivyHubIdentity.hubHost(this), hubHost, hubHostClearAsked
+                    ) == com.safeiot.privyhub.identity.HubHostField.Step.CONFIRM_CLEAR
+                ) {
+
+                    hubHostClearAsked = true
+
+                    hubHostInput.error =
+                        com.safeiot.privyhub.identity.HubHostField.CONFIRM_LINE
+
+                    hubHostInput.requestFocus()
 
                     return@setOnClickListener
                 }

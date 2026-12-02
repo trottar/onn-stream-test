@@ -76,9 +76,13 @@ class B288OverlayInAppTest {
         assertTrue((System.nanoTime() - t0) / 1_000_000 < 1000)
     }
 
-    private class FakeLib(var wait: String? = null) : OverlayLibrary {
+    private class FakeLib(var wait: String? = null, var ifaces: Int = 2) : OverlayLibrary {
         val calls = mutableListOf<String>()
+        val platform = mutableListOf<String>()
         var startedWith: List<String> = emptyList()
+        override fun prepare(filesDir: String): String { platform += "prepare"; return "$filesDir/overlay" }
+        override fun setInterfaces(json: String): Int { platform += "interfaces:${json.length}"; return ifaces }
+        override fun setDefaultRoute(ifName: String, gateway: String) { platform += "route:$ifName" }
         override fun start(stateDir: String, controlUrl: String, nodeName: String, hubName: String) {
             calls += "start"; startedWith = listOf(controlUrl, nodeName, hubName)
         }
@@ -157,6 +161,88 @@ class B288OverlayInAppTest {
         assertEquals("hub_not_found", OverlayRuntime.kindOf("overlay: hub node not found"))
         assertEquals("timeout", OverlayRuntime.kindOf("overlay: not up in time"))
         assertEquals("error", OverlayRuntime.kindOf(null))
+    }
+
+    // ---- B292 ----
+
+    @Test fun propertyValues() {
+        assertEquals(0, OverlayInApp.mode(null)); assertEquals(0, OverlayInApp.mode("")); assertEquals(0, OverlayInApp.mode("0"))
+        assertEquals(1, OverlayInApp.mode("1")); assertEquals(2, OverlayInApp.mode(" 2 ")); assertEquals(0, OverlayInApp.mode("3"))
+        assertTrue(OverlayInApp.parse("2")); assertFalse(OverlayInApp.parse(null))
+    }
+
+    @Test fun measuringUsesTheInAppNodeEvenWithTheTailscaleAppUp() {
+        var probes = 0
+        val answers: (String) -> Boolean = { probes++; true }
+        assertEquals(OverlayInApp.Choice("overlay_in_app", "measure", "127.0.0.1"),
+                     OverlayInApp.choose("privyhub", vpnUp = true, measure = true, lanAnswers = answers))
+        assertEquals("overlay_in_app", OverlayInApp.choose("192.168.4.10", vpnUp = false, measure = true, lanAnswers = answers).path)
+        assertEquals(0, probes)                           // no probe: the comparison's path is fixed
+        // an overlay or public host is still what it is
+        assertEquals("overlay_system", OverlayInApp.choose("100.101.1.2", measure = true, lanAnswers = answers).path)
+        assertEquals("direct", OverlayInApp.choose("hub.example.com", measure = true, lanAnswers = answers).path)
+        // value 1 as before: the Tailscale app up and the hub answering = the Tailscale app's path
+        assertEquals("overlay_system", OverlayInApp.choose("privyhub", vpnUp = true, measure = false, lanAnswers = answers).path)
+    }
+
+    @Test fun thePlatformIsGivenBeforeTheStart() {
+        val lib = FakeLib()
+        OverlayRuntime.libraryFactory = { lib }
+        val p = OverlayRuntime.Platform({ "[{\"name\":\"wlan0\"}]" }, { Pair("wlan0", "") })
+        assertTrue(OverlayRuntime.bringUp(dir, "privyhub", "", 100, p) is OverlayRuntime.Outcome.Ready)
+        assertEquals(listOf("prepare", "interfaces:18", "route:wlan0"), lib.platform)
+        assertEquals("start", lib.calls.first())
+    }
+
+    @Test fun noInterfacesIsACodeNotASilence() {
+        val lib = FakeLib(ifaces = 0)
+        OverlayRuntime.libraryFactory = { lib }
+        assertEquals("no_interfaces", (OverlayRuntime.bringUp(dir, "privyhub", "", 100) as OverlayRuntime.Outcome.Failed).why)
+        assertFalse(lib.calls.contains("start"))
+    }
+
+    @Test fun theLibrarysCodeIsKept() {
+        assertEquals("netlink_denied", OverlayRuntime.kindOf("overlay: start failed [netlink_denied]"))
+        assertEquals("state_dir", OverlayRuntime.kindOf("overlay: start failed [state_dir]"))
+        assertEquals("no_interfaces", OverlayRuntime.kindOf("overlay: start failed [no_interfaces]"))
+        val lib = object : OverlayLibrary by FakeLib() {
+            override fun start(stateDir: String, controlUrl: String, nodeName: String, hubName: String) {
+                throw IllegalStateException("overlay: start failed [netlink_denied]")
+            }
+        }
+        OverlayRuntime.libraryFactory = { lib }
+        assertEquals("netlink_denied", (OverlayRuntime.bringUp(dir, "privyhub", "", 100) as OverlayRuntime.Outcome.Failed).why)
+    }
+
+    @Test fun aSignInWithNoCodeIsACode() {
+        assertEquals("control_unreachable",
+                     OverlayRuntime.kindOf("overlay: no sign-in code from the coordination server [control_unreachable]"))
+        val lib = object : OverlayLibrary by FakeLib(wait = "sign_in_needed") {
+            override fun signInQr(px: Int): ByteArray? = null
+        }
+        OverlayRuntime.libraryFactory = { lib }
+        assertEquals("no_sign_in_code", (OverlayRuntime.bringUp(dir, "privyhub", "", 100) as OverlayRuntime.Outcome.Failed).why)
+    }
+
+    @Test fun theLastFailureGoesToOneReport() {
+        OverlayRuntime.lastFailure = "netlink_denied"
+        assertEquals("netlink_denied", OverlayRuntime.takeLastFailure())
+        assertEquals(null, OverlayRuntime.takeLastFailure())
+    }
+
+    /** Never silent: every way the gate ends but Ready has a code, and the code goes to the log, the TV and the report. */
+    @Test fun aFailedStartIsNeverSilentInTheSource() {
+        val src = File("src/main/java/streaming/OverlayInApp.kt").readText()
+        val i = src.indexOf("fun ensure(")
+        val gate = src.substring(i, src.indexOf("fun failedLine(", i))
+        assertTrue(gate.contains("is OverlayRuntime.Outcome.NeedsSignIn -> \"sign_in_not_done\""))
+        assertTrue(gate.contains("is OverlayRuntime.Outcome.Failed -> outcome.why"))
+        assertTrue(gate.contains("Log.w(OverlayRuntime.TAG, \"start failed code=\$code\")"))
+        assertTrue(gate.contains("OverlayRuntime.lastFailure = code"))
+        assertTrue(gate.contains("if (code != null && !activity.isFinishing) failedLine(activity, code)"))
+        assertFalse(gate.contains("signInLink"))          // never the link in a log line
+        val nsa = File("src/main/java/streaming/NativeStreamActivity.kt").readText()
+        assertTrue(nsa.contains("OverlayRuntime.takeLastFailure()?.let { root.put(\"overlay_fail\", it) }"))
     }
 
     @Test fun theLibraryIsNotInTheJvmBuild() {

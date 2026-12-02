@@ -140,3 +140,28 @@ if (overlayAar != null) {
     }
     dependencies { implementation(files(aar)) }
 }
+
+// B294: one ABI per APK. The library carries three (armeabi-v7a the onn's, arm64-v8a, x86_64 the emulator's); a build
+// given it must name one: -Pprivyhub.abi=armeabi-v7a (the onn), arm64-v8a, or x86_64 (the emulator's test build only).
+// Its library is stored compressed (useLegacyPackaging: unpacked at install), not page-aligned and uncompressed as
+// minSdk 24's default would. No library given: no ABI filter and no packaging change (F's build).
+val overlayAbis = listOf("armeabi-v7a", "arm64-v8a", "x86_64")
+val overlayAbi: String? = providers.gradleProperty("privyhub.abi").orNull?.trim()
+if (overlayAbi != null && overlayAar == null) {
+    throw GradleException("-Pprivyhub.abi is only for a build given the overlay library (-Pprivyhub.overlayAar)")
+}
+if (overlayAar != null) {
+    if (overlayAbi == null || overlayAbi !in overlayAbis) {
+        throw GradleException("overlay library given: name one ABI with -Pprivyhub.abi=" + overlayAbis.joinToString("|"))
+    }
+    android {
+        defaultConfig { ndk { abiFilters.clear(); abiFilters += overlayAbi } }
+        packaging { jniLibs { useLegacyPackaging = true } }
+    }
+}
+// What this build chose (read by tests/b294_abi_choice; builds nothing)
+tasks.register("privyhubBuildChoice") {
+    val line = if (overlayAar == null) "overlay=none abi=all jni_compressed=default"
+               else "overlay=given abi=$overlayAbi jni_compressed=true"
+    doLast { println("PRIVYHUB_BUILD_CHOICE $line") }
+}

@@ -593,6 +593,32 @@ def go_vuln_fixed(ctx, module, installed):
     return []
 
 
+def _sdk_revision(body):
+    """'37.3.10' from an SDK package's <revision> (major / minor / micro); None when absent."""
+    m = re.search(r"<revision>(.*?)</revision>", body or "", re.S)
+    if not m:
+        return None
+    parts = [first_match(m.group(1), r"<%s>(\d+)</%s>" % (k, k)) for k in ("major", "minor", "micro")]
+    return ".".join(p for p in parts if p is not None) or None
+
+
+def local_sdk_revision(package_xml):
+    """B291: an installed SDK package's revision from its package.xml (the archive's source.properties can lag)."""
+    try:
+        return _sdk_revision(open(package_xml).read())
+    except OSError:
+        return None
+
+
+def newest_sdk_revision(xml, path):
+    """B291: the newest stable (channel-0) revision of one package in an SDK repository list."""
+    revs = [_sdk_revision(body) for body in
+            re.findall(r'<remotePackage path="%s">(.*?)</remotePackage>' % re.escape(path), xml or "", re.S)
+            if 'channelRef ref="channel-0"' in body]
+    revs = [r for r in revs if r]
+    return max(revs, key=vkey) if revs else None
+
+
 def build_tools(ctx):
     """B286: the overlay's build tools in ~/privyhub_toolchains (none there: no rows) and the pinned overlay source."""
     t = ctx.toolchains
@@ -617,6 +643,20 @@ def build_tools(ctx):
         rows.append({"name": "Android NDK (overlay build)", "kind": "overlay-build", "installed": ndk,
                      "newest": max(stable, key=vkey) if stable else None, "security": False,
                      "how": "the NDK's source.properties; the SDK repository's newest stable"})
+    # B291: the emulator and its one system image (the in-app overlay's proof on Android), from the SDK's own records
+    emu = local_sdk_revision(os.path.join(t, "android-sdk", "emulator", "package.xml"))
+    if emu:
+        xml = ctx.fetch("https://dl.google.com/android/repository/repository2-3.xml") or ""
+        rows.append({"name": "Android emulator (overlay proof)", "kind": "overlay-build", "installed": emu,
+                     "newest": newest_sdk_revision(xml, "emulator"), "security": False,
+                     "how": "the emulator's package.xml; the SDK repository's newest stable"})
+    img_path = "system-images;android-34;default;x86_64"
+    img = local_sdk_revision(os.path.join(t, "android-sdk", *img_path.split(";"), "package.xml"))
+    if img:
+        xml = ctx.fetch("https://dl.google.com/android/repository/sys-img/android/sys-img2-3.xml") or ""
+        rows.append({"name": "Android 14 system image (overlay proof)", "kind": "overlay-build", "installed": img,
+                     "newest": newest_sdk_revision(xml, img_path), "security": False,
+                     "how": "the image's package.xml; the SDK's system-image list (a test rig: no security flag)"})
     gm = os.path.join(t, "gopath", "bin", "gomobile")
     if os.path.isfile(gm):
         mv = first_match(ctx.run([os.path.join(t, "go", "bin", "go"), "version", "-m", gm]),

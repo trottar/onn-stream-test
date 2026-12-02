@@ -33,6 +33,9 @@ var (
 	ErrHubNotFound    = errors.New("overlay: hub node not found")
 	ErrTimeout        = errors.New("overlay: not up in time")
 	ErrBadArgument    = errors.New("overlay: bad argument")
+	// ErrNoSignInCode: the node wants a sign-in but the coordination server never gave it a link (unreached, or
+	// refused without a word): the TV would show a sign-in with no code (B293 in the emulator, the server unreached).
+	ErrNoSignInCode = errors.New("overlay: no sign-in code from the coordination server [control_unreachable]")
 )
 
 // The backend states this package reads (the overlay's own ipn.State names).
@@ -112,10 +115,15 @@ func (n *Node) Start(stateDir, controlURL, nodeName, hubName string) error {
 	if n.started {
 		return ErrAlreadyStarted
 	}
+	// B292: on Android the node must be given the interfaces first (no netlink for apps), never left to fail there.
+	if OnAndroid() && !InterfacesGiven() {
+		return errors.New("overlay: start failed [no_interfaces]")
+	}
 	be := n.newBackend()
 	if err := be.start(config{stateDir: stateDir, controlURL: controlURL, nodeName: nodeName}); err != nil {
 		_ = be.close()
-		return fmt.Errorf("overlay: start: %w", scrub(err))
+		// B292: a short reason code in brackets, never the error's own text (it can hold an address or a path)
+		return fmt.Errorf("overlay: start failed [%s]", startCode(err))
 	}
 	n.be, n.hubName, n.hubIP, n.started, n.lastError = be, hubName, netip.Addr{}, true, ""
 	return nil
@@ -205,6 +213,8 @@ func (n *Node) WaitUp(timeoutMs int) error {
 		}
 		if time.Now().After(deadline) {
 			switch {
+			case st.backend == stateNeedsLogin && st.authURL == "":
+				return ErrNoSignInCode
 			case st.backend == stateNeedsLogin || st.backend == stateNeedsMachineAuth:
 				return ErrSignInNeeded
 			case st.backend == stateRunning:

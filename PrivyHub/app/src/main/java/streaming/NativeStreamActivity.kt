@@ -2582,6 +2582,8 @@ open class NativeStreamActivity :
             root.put("path_why", c.why)
             if (c.path == "overlay_in_app") root.put("overlay_conn", OverlayRuntime.conn())
         }
+        // B292: the last in-app start's failure code, in the next report (null = none, or the property absent)
+        if (overlayChoice != null) OverlayRuntime.takeLastFailure()?.let { root.put("overlay_fail", it) }
 
         // B243: the time between frames shown (null: no key); B261: on unless the property is 0, and why
         shownPace?.let { sp -> root.put("shown_pace", sp.report()) }

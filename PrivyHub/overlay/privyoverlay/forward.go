@@ -308,4 +308,3 @@ func Redacted(s string) string {
 	})
 	return s
 }
-

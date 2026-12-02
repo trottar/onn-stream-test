@@ -23,6 +23,13 @@ for pkg in ("./privyoverlay", "golang.org/x/mobile/bind/seq"):
 goroot = subprocess.run(["go", "env", "GOROOT"], capture_output=True, text=True, check=True).stdout.strip()
 gover = subprocess.run(["go", "env", "GOVERSION"], capture_output=True, text=True, check=True).stdout.strip()
 mods["The Go programming language (runtime and standard library)"] = (gover, goroot)
+# B292: code adapted (not linked) from the overlay's own Android client, at the tag our pin builds on; its LICENSE is
+# read from the source fetched for B292 (~/privyhub_toolchains/src/tailscale-android), else the run stops.
+ADAPTED = ("tailscale-android (parts adapted into privyoverlay/platform.go)", "1.106.3-tcd47bbd27-gec244c7a1",
+           os.path.join(os.path.expanduser("~"), "privyhub_toolchains", "src", "tailscale-android"))
+if not os.path.isfile(os.path.join(ADAPTED[2], "LICENSE")):
+    sys.exit("the overlay's Android client source is not at %s (its LICENSE is needed)" % ADAPTED[2])
+mods[ADAPTED[0]] = ADAPTED[1:]
 NAMES = ("LICENSE", "LICENSE.md", "LICENSE.txt", "LICENCE", "COPYING", "NOTICE", "PATENTS")
 parts, missing = [], []
 parts.append("Open-source licences\n\nPrivyHub's overlay feature contains the software below. Each part's licence\n"
