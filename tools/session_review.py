@@ -9,6 +9,8 @@
   python3 tools/session_review.py review   [--session ID] [--table T]
   python3 tools/session_review.py catchup  (daily: ingest then review each one added; see CATCHUP RULES)
   python3 tools/session_review.py after-session   (the hook: does nothing unless PRIVYHUB_SESSION_REVIEW=1)
+  python3 tools/session_review.py air [--since YYYY-MM-DD] [--table T]   (B281: the onn's direct-path air by day and
+                                                                   evening; with --since, AIR_RULE's split and a proposal row)
 
 Read-only on every hub log. Writes only the table (default logs/session_review/sessions.jsonl, git-ignored by the
 repo's `logs/` line), logs/session_review.jsonl (reviews) and logs/session_review/proposals.jsonl. Nothing it
@@ -1093,6 +1095,10 @@ def catchup(paths, now=None, out=print, settle_min=10.0):
     # B267: the home trial's one line, only once the table holds a trial session (none: today's output)
     if any(r.get("trial_arm") in TRIAL_ARMS for r in read_table(paths.table)):
         trial(paths, out=lambda s, _o=out: _o("catchup: " + s) if s.startswith("trial") else None)
+    # B281: the air's one line, only once the table holds a qualifying session (none: today's output)
+    a = air_catchup_line(paths, now=now)
+    if a:
+        out("catchup: " + a)
     return len(play), len(rows) - len(play)
 
 
@@ -1445,6 +1451,236 @@ def emu_speed_table(paths, out=print):
     return rows
 
 
+# ------------------------------------------------------------------------- B281: the air read from ordinary play
+AIR_MIN_LEN_S = 300
+AIR_MIN_EACH = 5
+AIR_EVENING_START_H, AIR_EVENING_END_H = 20, 4     # an evening is 20:00-04:00Z, named by the UTC date it starts on
+AIR_RULE = ("written 2026-12-02 before any change on the Opal (B281): among the onn's direct-path (lan) play sessions "
+            "of 5 minutes or more that carry the arrivals (build F on), split at the --since date (UTC; a session "
+            "starting on or after it is 'after'): with 5 or more sessions each side, the change is BETTER if the "
+            "arrivals over 50 ms share and the slow-row share (each pooled over the sessions' counts) are both under "
+            "two thirds of before's; WORSE if either is over one and a half times before's; else NOT SHOWN. Under 5 "
+            "a side, or a share unrecorded on a side: NOT YET with the counts. A proposal row when BETTER, WORSE or "
+            "NOT SHOWN; nothing changed")
+# The width, from the rates (the onn's heartbeat carries the channel, link_frequency_mhz, but no width). Each rate the
+# app reports (Android's whole Mbps, rounded down) is looked up in the VHT rate tables at 20, 40 and 80 MHz (one or
+# two streams, either guard interval, MCS 0-9). A width is SEEN when a session reported a rate that only that width's
+# tables hold; the 802.11a basic rates (6-54) and rates every width holds say nothing. None seen: "not known".
+_VHT_20_LGI = (6.5, 13, 19.5, 26, 39, 52, 58.5, 65, 78)
+_VHT_40_LGI = (13.5, 27, 40.5, 54, 81, 108, 121.5, 135, 162, 180)
+_VHT_80_LGI = (29.25, 58.5, 87.75, 117, 175.5, 234, 263.25, 292.5, 351, 390)
+_LEGACY = {6, 9, 12, 18, 24, 36, 48, 54}
+
+
+def _width_table(lgi):
+    out = set()
+    for nss in (1, 2):
+        for r in lgi:
+            out.add(int(r * nss))
+            out.add(int(r * nss * 10 / 9 + 1e-9))     # the short guard interval
+    return out
+
+
+AIR_RATE_TABLES = {20: _width_table(_VHT_20_LGI), 40: _width_table(_VHT_40_LGI), 80: _width_table(_VHT_80_LGI)}
+
+
+def widths_seen(rates):
+    seen = set()
+    for x in rates:
+        if not isinstance(x, (int, float)) or x <= 0 or int(x) in _LEGACY:
+            continue
+        holds = [w for w, tab in AIR_RATE_TABLES.items() if int(x) in tab]
+        if len(holds) == 1:
+            seen.add(holds[0])
+    return sorted(seen)
+
+
+def channel_of(mhz):
+    if not isinstance(mhz, (int, float)):
+        return None
+    if 5000 <= mhz < 5950:
+        return int((mhz - 5000) // 5)
+    if 2400 <= mhz < 2490:
+        return 14 if mhz == 2484 else int((mhz - 2407) // 5)
+    return None
+
+
+def ex_air(r):
+    return {"_k": r.get("sequence"), "f": r.get("link_frequency_mhz"), "tx": r.get("link_tx_mbps"), "rx": r.get("link_rx_mbps")}
+
+
+def air_rows(paths, rows=None):
+    """The onn's direct-path play sessions of 5 minutes or more with the arrivals (build F on), each with the channel
+    and width seen from its heartbeat rows (read-only)."""
+    rows = read_table(paths.table) if rows is None else rows
+    sel = [dict(r) for r in rows if r.get("device_class") == "tv" and r.get("path") == "lan" and r.get("played") == "yes"
+           and (r.get("length_s") or 0) >= AIR_MIN_LEN_S and _hist5(r.get("arr_last_hist")) and ts(r.get("start_utc"))]
+    if not sel:
+        return sel
+    hb = load_stream(paths, "native_stream_heartbeat.log", "received_at_utc", ex_air,
+                     min(ts(r["start_utc"]) for r in sel) - 120)
+    for r in sel:
+        w = window(hb, ts(r["start_utc"]), (ts(r.get("end_utc")) or ts(r["start_utc"])) + 1)
+        chans = sorted({c for c in (channel_of(x["f"]) for _, x in w) if c is not None})
+        r["air_channels"] = chans or None
+        r["air_widths"] = widths_seen([x["tx"] for _, x in w] + [x["rx"] for _, x in w]) or None
+    return sorted(sel, key=lambda r: r["start_utc"])
+
+
+def _pooled(rs, key):
+    """A per-minute measure pooled over the sessions that carry it: the events over their minutes."""
+    have = [r for r in rs if isinstance(r.get(key), (int, float))]
+    m = sum((r.get("length_s") or 0) for r in have) / 60.0
+    return rnd(sum(r[key] * (r.get("length_s") or 0) / 60.0 for r in have) / m, 2) if m else None
+
+
+def air_stats(rs):
+    h = _sum_hists([r.get("arr_last_hist") for r in rs])
+    rx = sum(r["link_rx_rows"] for r in rs if isinstance(r.get("link_rx_rows"), int) and isinstance(r.get("link_slow_rows"), int))
+    slow = sum(r["link_slow_rows"] for r in rs if isinstance(r.get("link_rx_rows"), int) and isinstance(r.get("link_slow_rows"), int))
+    return {
+        "sessions": len(rs), "minutes": rnd(sum((r.get("length_s") or 0) for r in rs) / 60.0, 1),
+        "arr_over_50_share": _over50(h), "rssi_p50": med([r.get("link_rssi_p50") for r in rs]),
+        "slow_row_share": rnd(slow / rx, 4) if rx else None,
+        "loss_post_fec_per_min": _pooled(rs, "loss_post_fec_per_min"), "unrec_per_min": _pooled(rs, "unrec_per_min"),
+        "stale_per_min": _pooled(rs, "stale_per_min"),
+        "channels": sorted({c for r in rs for c in (r.get("air_channels") or [])}) or None,
+        "widths": sorted({w for r in rs for w in (r.get("air_widths") or [])}) or None,
+    }
+
+
+def evening_of(t):
+    d = _dt.datetime.fromtimestamp(t, _dt.timezone.utc)
+    if d.hour >= AIR_EVENING_START_H:
+        return d.strftime("%Y-%m-%d")
+    if d.hour < AIR_EVENING_END_H:
+        return (d - _dt.timedelta(days=1)).strftime("%Y-%m-%d")
+    return None
+
+
+def air_split(sel, since):
+    t = ts(since if "T" in since else since + "T00:00:00Z")
+    before = [r for r in sel if ts(r["start_utc"]) < t]
+    after = [r for r in sel if ts(r["start_utc"]) >= t]
+    b, a = air_stats(before), air_stats(after)
+    out = {"rule": AIR_RULE, "since": since, "before": b, "after": a}
+    if len(before) < AIR_MIN_EACH or len(after) < AIR_MIN_EACH:
+        out["verdict"] = "not yet"
+        out["why"] = "before %d, after %d play sessions (5 a side)" % (len(before), len(after))
+        return out
+    pairs = [(k, b[k], a[k]) for k in ("arr_over_50_share", "slow_row_share")]
+    if any(x is None or y is None for _, x, y in pairs):
+        out["verdict"], out["why"] = "not yet", "a share unrecorded on a side"
+        return out
+    why = "; ".join("%s %s against %s" % (k, y, x) for k, x, y in pairs)
+    if all(y < x * 2 / 3 for _, x, y in pairs):
+        out["verdict"] = "better"
+    elif any(y > x * 1.5 for _, x, y in pairs):
+        out["verdict"] = "worse"
+    else:
+        out["verdict"] = "not shown"
+    out["why"] = why
+    return out
+
+
+def _cw(st):
+    ch = "/".join(str(c) for c in st["channels"]) if st.get("channels") else "?"
+    wd = "/".join(str(w) for w in st["widths"]) + " MHz" if st.get("widths") else "width not known"
+    return "channel %s %s" % (ch, wd)
+
+
+def air_line(label, st):
+    f = lambda x, p=1: "-" if x is None else ("%.*f" % (p, x))
+    return ("%s: %d sessions %s min; arrivals over 50 ms %s %%; signal %s dBm; slow rows %s %%; lost after FEC %s/min; "
+            "unrecoverable %s/min; late frames %s/min; %s" % (
+                label, st["sessions"], f(st["minutes"]), f(None if st["arr_over_50_share"] is None else 100 * st["arr_over_50_share"], 2),
+                f(st["rssi_p50"], 0), f(None if st["slow_row_share"] is None else 100 * st["slow_row_share"]),
+                f(st["loss_post_fec_per_min"]), f(st["unrec_per_min"], 2), f(st["stale_per_min"]), _cw(st)))
+
+
+def air_change_day(sel):
+    """The first UTC day whose sessions' channel or width differ from the day before it with sessions (None: none)."""
+    days = {}
+    for r in sel:
+        days.setdefault(r["start_utc"][:10], []).append(r)
+    prev = None
+    for d in sorted(days):
+        st = air_stats(days[d])
+        cw = (tuple(st["channels"] or ()), tuple(st["widths"] or ()))
+        if prev is not None and cw != prev and cw[0]:
+            return d
+        if cw[0]:
+            prev = cw
+    return None
+
+
+def air_proposal(paths, res, now=None):
+    if res["verdict"] not in ("better", "worse", "not shown"):
+        return False
+    prev = [p for p in read_table(paths.proposals) if p.get("kind") == "air" and p.get("since") == res["since"]]
+    if prev and prev[-1].get("verdict") == res["verdict"]:
+        return False
+    os.makedirs(os.path.dirname(paths.proposals), exist_ok=True)
+    with open(paths.proposals, "a") as fh:
+        fh.write(json.dumps({"schema": "privyhub_session_review_proposal_v1", "kind": "air", "at_utc": iso(now or time.time()),
+                             "since": res["since"], "verdict": res["verdict"], "why": res["why"],
+                             "counts": {"before": res["before"]["sessions"], "after": res["after"]["sessions"]},
+                             "rule": AIR_RULE,
+                             "proposal": {"better": "keep the Opal's new radio setting",
+                                          "worse": "put the Opal's radio back to the values written before the change",
+                                          "not shown": "the change did not show on the air; keeping it or not is the user's"}[res["verdict"]],
+                             "changed": "nothing; the Opal is the user's"}) + "\n")
+    return True
+
+
+def air(paths, since=None, out=print, write=True, now=None):
+    """B281: `session_review.py air [--since DATE]` -- per day and per evening (20-04Z), the onn's direct-path play
+    sessions of 5 minutes or more; with --since, before against after by AIR_RULE and a proposal row. Changes nothing
+    but the proposal row."""
+    sel = air_rows(paths)
+    if not sel:
+        out("air: no direct-path play sessions of 5 minutes or more with the arrivals (build F) in the table")
+        return None
+    days, eves = {}, {}
+    for r in sel:
+        days.setdefault(r["start_utc"][:10], []).append(r)
+        e = evening_of(ts(r["start_utc"]))
+        if e:
+            eves.setdefault(e, []).append(r)
+    out("air: by day (UTC)")
+    for d in sorted(days):
+        out("  " + air_line(d, air_stats(days[d])))
+    out("air: by evening (20-04Z, named by its first day)")
+    for d in sorted(eves):
+        out("  " + air_line(d, air_stats(eves[d])))
+    res = None
+    if since:
+        res = air_split(sel, since)
+        out("air: since %s: %s (%s)" % (since, res["verdict"].upper(), res["why"]))
+        out("  " + air_line("before", res["before"]))
+        out("  " + air_line("after", res["after"]))
+        if write:
+            air_proposal(paths, res, now)
+    return res
+
+
+def air_catchup_line(paths, now=None, write=True):
+    """B281: the daily catch-up's one line -- the last day with play, and, from the first day the channel or width
+    seen changed, the split by AIR_RULE (a proposal row by the rule). None when no session qualifies."""
+    sel = air_rows(paths)
+    if not sel:
+        return None
+    last = sel[-1]["start_utc"][:10]
+    line = "air " + air_line(last, air_stats([r for r in sel if r["start_utc"][:10] == last]))
+    d = air_change_day(sel)
+    if d:
+        res = air_split(sel, d)
+        line += "; the channel or width changed on %s: %s (%s)" % (d, res["verdict"].upper(), res["why"])
+        if write:
+            air_proposal(paths, res, now)
+    return line
+
+
 BAD_RULE = "late frames >= 10 a minute or starved share >= 0.10"
 
 
@@ -1607,7 +1843,8 @@ def minutes(paths, a, b, out=print):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("cmd", choices=["ingest", "report", "minutes", "review", "catchup", "after-session", "add-device",
-                                    "trial", "emu-speed"])
+                                    "trial", "emu-speed", "air"])
+    ap.add_argument("--since", help="B281 air: split before / after this UTC date (YYYY-MM-DD)")
     ap.add_argument("--device", default="all", choices=["all", "tv", "handheld", "none"])
     ap.add_argument("args", nargs="*")
     ap.add_argument("--table")
@@ -1637,6 +1874,8 @@ def main(argv=None):
         catchup(paths, settle_min=a.settle_min)
     elif a.cmd == "trial":
         trial(paths)
+    elif a.cmd == "air":
+        air(paths, since=a.since)
     elif a.cmd == "after-session":
         after_session(paths, settle_min=a.settle_min)
     return 0
