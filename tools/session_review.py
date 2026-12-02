@@ -11,6 +11,8 @@
   python3 tools/session_review.py after-session   (the hook: does nothing unless PRIVYHUB_SESSION_REVIEW=1)
   python3 tools/session_review.py air [--since YYYY-MM-DD] [--table T]   (B281: the onn's direct-path air by day and
                                                                    evening; with --since, AIR_RULE's split and a proposal row)
+  (B283 / B284: the catch-up also runs tools/update_check.py's daily part -- its one line when something waits, the
+   Opal's radio faults per session -- and ingest fills each new row's opal_faults from what that kept)
 
 Read-only on every hub log. Writes only the table (default logs/session_review/sessions.jsonl, git-ignored by the
 repo's `logs/` line), logs/session_review.jsonl (reviews) and logs/session_review/proposals.jsonl. Nothing it
@@ -911,6 +913,7 @@ def ingest(paths, settle_min=10.0, now=None, out=print, emu=False):
                             window(onn, start, end))
             if emu:   # B278 (absent: emulator_speed None, as before)
                 row["emulator_speed"] = emu_speed(row, fr, gc_files)
+            row["opal_faults"] = opal_faults(paths, start, end)   # B284 (None: no read of the Opal covered it)
             if "video" not in rep:
                 row["sources"]["client_report"] = False
                 row["played_why"] += " (no client end-of-session report: heartbeat rows only)"
@@ -1076,7 +1079,29 @@ def lower_priority():
         pass
 
 
-def catchup(paths, now=None, out=print, settle_min=10.0):
+def opal_faults(paths, start, end):
+    """B284: the Opal's radio faults kept by update_check.py for this session's span; None where no read covered it."""
+    try:
+        import update_check
+        return update_check.faults_in(paths.repo, start, end)
+    except Exception:
+        return None
+
+
+def live_updates(paths, now):
+    """B283: the update check's daily part (the Opal's faults first, so the rows ingest adds count them), only on the
+    hub's own repo: a test's made-up folder never reaches the Opal, apt or the network."""
+    if os.path.realpath(paths.repo) != os.path.realpath(REPO):
+        return []
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import update_check
+        return update_check.daily(update_check.Ctx(repo=paths.repo, now=now))
+    except Exception as e:     # never stops the catch-up
+        return ["updates: the check failed (%s)" % type(e).__name__]
+
+
+def catchup(paths, now=None, out=print, settle_min=10.0, updates=live_updates):
     now = now or time.time()
     if in_quiet_window(now):
         out("catchup: in the nightly window or the 45 minutes before it; nothing done. catchup: 0 added, 0 skipped as not play")
@@ -1085,6 +1110,7 @@ def catchup(paths, now=None, out=print, settle_min=10.0):
         out("catchup: a session is live; nothing done (the next run picks it up). catchup: 0 added, 0 skipped as not play")
         return 0, 0
     lower_priority()
+    upd = updates(paths, now) if updates else []     # B283 / B284: before ingest, so new rows count the faults
     rows = ingest(paths, settle_min=settle_min, now=now, out=lambda s: None)
     play = [r for r in rows if r["played"] == "yes"]
     for r in play:
@@ -1099,6 +1125,8 @@ def catchup(paths, now=None, out=print, settle_min=10.0):
     a = air_catchup_line(paths, now=now)
     if a:
         out("catchup: " + a)
+    for u in upd or ():       # B283: one line only when something waits; B284: the radio's faults, per session
+        out("catchup: " + u)
     return len(play), len(rows) - len(play)
 
 
@@ -1599,7 +1627,9 @@ def air_line(label, st):
 
 
 def air_change_day(sel):
-    """The first UTC day whose sessions' channel or width differ from the day before it with sessions (None: none)."""
+    """The first UTC day whose sessions' channel or width differ from the day before it with sessions (None: none).
+    B285: when the change fell inside that day (its first sessions still read as the day before), the split is the
+    start of the first session that differs, so the day's earlier sessions stay 'before'."""
     days = {}
     for r in sel:
         days.setdefault(r["start_utc"][:10], []).append(r)
@@ -1608,6 +1638,10 @@ def air_change_day(sel):
         st = air_stats(days[d])
         cw = (tuple(st["channels"] or ()), tuple(st["widths"] or ()))
         if prev is not None and cw != prev and cw[0]:
+            for i, r in enumerate(sorted(days[d], key=lambda r: r["start_utc"])):
+                own = (tuple(r.get("air_channels") or ()), tuple(r.get("air_widths") or ()))
+                if own[0] and own[1] and own != prev:
+                    return d if i == 0 else r["start_utc"]
             return d
         if cw[0]:
             prev = cw
