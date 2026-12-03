@@ -57,8 +57,10 @@ WHY = {
     CLASS_LAN: "not an overlay address: the LAN, today's behaviour (the four not in force)",
     lrw.SET_DIRECT: "an overlay address, the provider's path direct: the four as G4-S4",
     lrw.SET_RELAYED: "an overlay address, the provider's path relayed: the four as G4-S4",
-    "overlay-home": ("an overlay address, but the hub's overlay client shows the peer at home (direct, a private far "
-                     "end on the hub's upstream network, a short ping): the direct path's start rung and ladder (B289)"),
+    # B321 (queue CQ): the words fit B305's three cases (the row's `how` says which)
+    "overlay-home": ("an overlay address, but the hub's overlay client shows the peer at home (direct, a short ping, "
+                     "and a far end on the hub's upstream network, behind the hub's own public address, or private "
+                     "beyond the upstream network): the direct path's start rung and ladder (B289, B305)"),
     lrw.SET_UNKNOWN: ("an overlay address, the path not known (no-peer / none / unread): the four as G4-S4; the start "
                       "rung's floor is the safe start on an unknown path"),
 }

@@ -81,6 +81,7 @@ class B301FrameLedgerTest {
         assertTrue(dec.contains("releaseFailed.incrementAndGet()   // B301"))
         assertTrue(dec.contains("pacerDropped = fp?.droppedTotal() ?: 0L"))
         val act = File("src/main/java/streaming/NativeStreamActivity.kt").readText()
-        assertTrue(act.contains("root.put(\"frame_ledger\", JSONObject(FrameLedger.terms(d.ledger()) as Map<*, *>))"))
+        // B321: the ledger summed over the stream's decoders
+        assertTrue(act.contains("root.put(\"frame_ledger\", JSONObject(FrameLedger.terms(c)"))
     }
 }

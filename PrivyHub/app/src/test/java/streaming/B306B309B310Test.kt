@@ -32,9 +32,9 @@ class B306B309B310Test {
     }
 
     @Test fun b309_a_loopback_dial_shows_the_hub_and_own_connection() {
-        assertEquals("hub-a, through PrivyHub's own connection", OverlayInApp.shownHost("127.0.0.1", "hub-a"))
-        assertEquals("the hub, through PrivyHub's own connection", OverlayInApp.shownHost("localhost", " "))
-        assertEquals("hub-a.local", OverlayInApp.shownHost("hub-a.local", "hub-a"))
+        assertEquals("PrivyHub", OverlayInApp.shownHost("127.0.0.1", "hub-a"))   // B321: a word
+        assertEquals("PrivyHub", OverlayInApp.shownHost("localhost", " "))
+        assertEquals("Wi-Fi", OverlayInApp.shownHost("hub-a.local", "hub-a"))
         val main = File("src/main/java/MainActivity.kt").readText()
         assertFalse(main.contains("\"Connected: \$host\""))
         assertEquals(3, Regex("\"Connected: \\$\\{shownHost\\(host\\)\\}\"").findAll(main).count())

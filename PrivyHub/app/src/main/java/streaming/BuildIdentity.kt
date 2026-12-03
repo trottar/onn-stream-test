@@ -53,6 +53,7 @@ object BuildIdentity {
         "debug.privyhub.stall_signal",
         "debug.privyhub.start_gate_rearm",
         "debug.privyhub.surface_hold",
+        "debug.privyhub.test_control_port",   // B320: the emulator's proof only
         "debug.privyhub.vod_retry",
         "debug.privyhub.wifi_lock",
     )

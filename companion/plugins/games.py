@@ -98,6 +98,11 @@ if (os.environ.get("PRIVYHUB_LOSS_GUARD") or "").strip():
     import keyframe_request as _keyframe_request
     from games.native_stream_heartbeat import LOSS_GUARD_FIELDS as _LOSS_GUARD_FIELDS
 
+# B318: a returning client's fresh picture, only with PRIVYHUB_RETURN_KEYFRAME set. Absent = today: nothing imported.
+_return_keyframe = None
+if (os.environ.get("PRIVYHUB_RETURN_KEYFRAME") or "").strip():
+    import return_keyframe as _return_keyframe
+
 # B2: the fast input hold, only with PRIVYHUB_INPUT_HOLD set. Absent = today: nothing imported.
 _input_hold = None
 if (os.environ.get("PRIVYHUB_INPUT_HOLD") or "").strip():
@@ -389,6 +394,9 @@ class GamesPlugin:
         # B10: the client's keyframe request on the controller socket (today's encoder control forces nothing)
         if _keyframe_request is not None:
             _keyframe_request.wire(self._recovery, self._native_stream._session_io.controller, os.environ)
+        # B318: after B10's wire (a request it reads is passed on to B10's parser)
+        if _return_keyframe is not None:
+            _return_keyframe.wire(self._recovery, self._native_stream._session_io.controller, os.environ)
         # LAN-R2: the controller bridge feeds the rule's uplink term
         if _lan_bidir is not None:
             self._native_stream._session_io.controller.set_uplink_silences(_lan_bidir.UPLINK)

@@ -78,7 +78,7 @@ class B307ResumeWatchTest {
         assertTrue(back.contains("armResumeWatch()"))
         val tick = act.substringAfter("private val resumeWatchTick").substringBefore("private fun ")
         assertTrue(tick.contains("ResumeWatch.Action.END ->"))
-        assertTrue(tick.contains("Code: \${ResumeWatch.CODE}"))
+        assertTrue(tick.contains("statusView.text = ResumeWatch.MESSAGE"))   // B319: "... Code: resume_no_picture"
         assertTrue(tick.contains("capturePausedFrameAndFinish()"))
         assertTrue(tick.contains("KeyframeRequestPacket.encode("))
         assertTrue(act.substringAfter("override fun onPause()").substringBefore("override fun onResume()").contains("disarmResumeWatch()"))
@@ -138,10 +138,10 @@ class B307ResumeWatchTest {
         w.rebase(0L)                                     // closed; the next keyframe builds a fresh one
         assertEquals(ResumeWatch.Action.NONE, w.tick(5_000L, 9L))
         assertEquals(ResumeWatch.Action.PICKED_UP, w.tick(5_250L, 10L))
-        assertEquals(1L, w.decoderResets)
+        assertEquals(0L, w.decoderResets)                // B319: a reset is counted where it is made (mayGiveWay)
         val act = File("src/main/java/streaming/NativeStreamActivity.kt").readText()
         val build = act.substringAfter("private fun buildHeldDecoder(").substringBefore("val target = heldSurface")
-        assertTrue(build.contains("if (!resumeWatch.armed || d.renderedFrameCount() >= resumeWatch.pickFrames) return"))
+        assertTrue(build.contains("if (!resumeWatch.mayGiveWay(System.nanoTime() / 1_000_000L, decoderBuiltAtMs, d.renderedFrameCount())) return"))   // B319
         assertTrue(build.contains("resumeRebase.set(true)"))
         assertTrue(act.contains("if (resumeRebase.getAndSet(false)) resumeWatch.rebase(0L)"))
     }

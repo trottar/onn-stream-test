@@ -16792,6 +16792,18 @@ private fun requestGameStateAction(
 
         refreshOverlayPath()   // B288: nothing unless debug.privyhub.overlay_in_app=1
 
+        // B319 (queue CQ): the stream screen's "Could not bring the game back" stays until dismissed
+        com.safeiot.privyhub.streaming.ResumeWatch.takeNotice()?.let { text ->
+            AlertDialog.Builder(this)
+                .setTitle("PrivyHub")
+                .setMessage(text)
+                .setCancelable(false)
+                // RESUME starts the stream again (as the paused picture does; with no picture there is no such tile)
+                .setPositiveButton("RESUME") { _, _ -> if (gameSessionActive) openNativeGameStream() }
+                .setNegativeButton("OK", null)
+                .show()
+        }
+
         playbackUiHandler.postDelayed(
             {
                 refreshGameSessionBanner()

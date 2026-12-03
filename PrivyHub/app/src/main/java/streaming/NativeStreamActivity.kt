@@ -1330,8 +1330,26 @@ open class NativeStreamActivity :
         receiver?.stop()
         receiver = null
 
+        decoder?.let { noteDecoderClosed(it) }   // B321
         decoder?.close()
         decoder = null
+    }
+
+    // B321 (queue CQ): the frame ledger over the stream's decoders (FrameLedger.across)
+    private var closedLedger: FrameLedger.Counts? = null
+    private var lastPacerLedger = 0L to 0L
+    private var ledgerDecoders = 0L
+
+    private fun noteDecoderClosed(d: AvcLowLatencyDecoder) {
+        try {
+            val c = d.ledger()
+            synchronized(this) {
+                closedLedger = FrameLedger.add(closedLedger, FrameLedger.decoderOnly(c))
+                lastPacerLedger = c.pacerDropped to c.pacerWaiting
+                ledgerDecoders++
+            }
+        } catch (_: Exception) {
+        }
     }
 
     private fun stopSession() {
@@ -2665,7 +2683,11 @@ open class NativeStreamActivity :
             root.put("frame_pace", fp.report(framePaceRefreshHz, ms))
         }
         // B301: every frame between received and shown, named, so the report adds up (FrameLedger)
-        decoder?.let { d -> root.put("frame_ledger", JSONObject(FrameLedger.terms(d.ledger()) as Map<*, *>)) }
+        // B321: summed over the stream's decoders (a decoder rebuilt by Home and back no longer leaves -778)
+        synchronized(this) { FrameLedger.across(closedLedger, decoder?.ledger(), lastPacerLedger) to ledgerDecoders }
+            .let { (c, n) ->
+                if (c != null) root.put("frame_ledger", JSONObject(FrameLedger.terms(c).also { it["decoders"] = n + (if (decoder != null) 1L else 0L) } as Map<*, *>))
+            }
         // B261: the value used (0 = off) and why ("default: tv", "default: handheld", "property"), as the guard's
         root.put("frame_pace_target", if (framePace != null) framePaceChoice.target ?: 0 else 0)
         root.put("frame_pace_why", framePaceChoice.why)
@@ -4772,7 +4794,7 @@ open class NativeStreamActivity :
             awayKeyframe.clear()   // B307: only what comes while away is kept
             val d = decoder
             decoder = null
-            d?.let { h.onDecoderClosed(it.renderedFrameCount()); it.close() }
+            d?.let { h.onDecoderClosed(it.renderedFrameCount()); noteDecoderClosed(it); it.close() }   // B321
         }
         // the stall signal reads the held age (the game pauses on the host as at a link stall)
         stallMonitor?.let { m ->
@@ -4820,6 +4842,7 @@ open class NativeStreamActivity :
     private val resumeWatch = ResumeWatch()
     private val awayKeyframe = AwayKeyframe()   // guarded by heldDecoderLock
     private var decoderFromKept = false         // guarded by heldDecoderLock
+    private var decoderBuiltAtMs = -1L          // B319: when the held decoder was built; guarded by heldDecoderLock
     private val resumeRebase = java.util.concurrent.atomic.AtomicBoolean(false)
     private val resumeKeyframe = java.util.concurrent.atomic.AtomicReference<ByteArray?>(null)
     private var resumeKeyframeSeq = 0
@@ -4851,7 +4874,8 @@ open class NativeStreamActivity :
                     Log.i(OverlayRuntime.TAG, "resume watch: picked up after ${resumeWatch.lastPickMs} ms")
                 ResumeWatch.Action.END -> {
                     Log.w(OverlayRuntime.TAG, "resume watch: no picture in ${resumeWatch.boundMs} ms, code=${ResumeWatch.CODE}")
-                    statusView.text = "The picture did not come back. Code: ${ResumeWatch.CODE}"
+                    statusView.text = ResumeWatch.MESSAGE
+                    ResumeWatch.leaveNotice()   // B319: the menu shows it until dismissed
                     capturePausedFrameAndFinish()
                 }
             }
@@ -4865,8 +4889,10 @@ open class NativeStreamActivity :
                 // B307: after a return, a decoder that has not picked up gives way to the hub's next parameter sets
                 // (its restart's keyframe follows them; 12-03: one showed 3-4 frames and no more while frames kept
                 // arriving at 60 a second); any other decoder stays, as before
-                if (!resumeWatch.armed || d.renderedFrameCount() >= resumeWatch.pickFrames) return
-                decoder = null; decoderFromKept = false; d.close()
+                // B319 (queue CQ): only a decoder that has shown nothing for 1.5 s, and a few times a return (12-03:
+                // in-band parameter sets come with every keyframe, and the old rule rebuilt it at each: 60 resets)
+                if (!resumeWatch.mayGiveWay(System.nanoTime() / 1_000_000L, decoderBuiltAtMs, d.renderedFrameCount())) return
+                decoder = null; decoderFromKept = false; noteDecoderClosed(d); d.close()   // B321: its counts kept
                 resumeRebase.set(true)
             }
             awayKeyframe.onParameterSets(sps, pps)   // B307: kept for a return before the next ones
@@ -4891,6 +4917,7 @@ open class NativeStreamActivity :
                         attachPanelAndPace(d)
                     }
                 surfaceHold?.onDecoderBuilt()
+                decoderBuiltAtMs = System.nanoTime() / 1_000_000L   // B319
             } catch (error: Exception) {
                 runOnUiThread {
                     statusView.text =

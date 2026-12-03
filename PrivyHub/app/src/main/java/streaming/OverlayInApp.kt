@@ -45,6 +45,15 @@ object OverlayInApp {
     const val AUDIO_PORT = 48101
     const val INPUT_PORT = 48102
 
+    /**
+     * B320 (queue CQ), the emulator's proof only: the hub's control port the in-app node dials, so a test companion on
+     * its own port can be reached; absent or not a port = [CONTROL_PORT], today. Never set on the onn.
+     */
+    const val TEST_CONTROL_PORT_PROPERTY = "debug.privyhub.test_control_port"
+
+    fun testControlPort(value: String? = prop(TEST_CONTROL_PORT_PROPERTY)): Int =
+        value?.trim()?.toIntOrNull()?.takeIf { it in 1024..65535 } ?: CONTROL_PORT
+
     data class Choice(val path: String, val why: String, val dialHost: String)
 
     fun parse(value: String?): Boolean = mode(value) != 0
@@ -225,14 +234,19 @@ object OverlayInApp {
     const val OWN_CONNECTION_WORDS = "PrivyHub's own connection"
 
     /**
-     * B309: what the TV shows for the host it dials. A loopback host (the in-app node's forwarders) is never shown: the
-     * hub's name and [OWN_CONNECTION_WORDS] instead ("the hub" when no name is known). Any other host as it is.
+     * B321 (queue CQ): the menu's line after "Connected" names the way in, in a word, and nothing else (the user,
+     * 12-03: "just privyhub or tailscale is enough"): the app's own connection, the Tailscale app, or straight over
+     * the Wi-Fi. Never an address or a name. [hubName] is no longer shown (kept for the callers).
      */
-    fun shownHost(dialHost: String, hubName: String): String {
-        if (!isLoopbackHost(dialHost)) return dialHost
-        val name = hubName.trim().ifEmpty { "the hub" }
-        return "$name, through $OWN_CONNECTION_WORDS"
+    fun shownHost(dialHost: String, @Suppress("UNUSED_PARAMETER") hubName: String): String = when {
+        isLoopbackHost(dialHost) -> WAY_OWN
+        isOverlayHost(dialHost) -> WAY_TAILSCALE
+        else -> WAY_WIFI
     }
+
+    const val WAY_OWN = "PrivyHub"
+    const val WAY_TAILSCALE = "Tailscale"
+    const val WAY_WIFI = "Wi-Fi"
 
     fun isLoopbackHost(h: String): Boolean {
         val x = h.trim().lowercase().removePrefix("[").removeSuffix("]")
@@ -444,7 +458,7 @@ object OverlayRuntime {
             try {
                 l.forwardIn(OverlayInApp.VIDEO_PORT)
                 l.forwardIn(OverlayInApp.AUDIO_PORT)
-                l.forwardTcpOut(OverlayInApp.CONTROL_PORT, OverlayInApp.CONTROL_PORT)
+                l.forwardTcpOut(OverlayInApp.CONTROL_PORT, OverlayInApp.testControlPort())
                 l.forwardTcpOut(OverlayInApp.MEDIA_PORT, OverlayInApp.MEDIA_PORT)
                 l.forwardUdpOut(OverlayInApp.INPUT_PORT, OverlayInApp.INPUT_PORT)
                 forwarding = true

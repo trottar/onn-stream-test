@@ -21,6 +21,20 @@ class ResumeWatch(
     companion object {
         const val CODE = "resume_no_picture"
         const val TICK_MS = 250L
+        /** B319 (queue CQ): the words on the screen at the bound; the menu shows them until dismissed. */
+        const val MESSAGE = "Could not bring the game back. Code: $CODE"
+        /** B319: a decoder built after a return gives way only once it has had this long and shown nothing. */
+        const val GIVE_WAY_AFTER_MS = 1_500L
+        /** B319: and at most this many times a return (12-03: 60 resets, one at every parameter set). */
+        const val MAX_GIVE_WAY = 3
+
+        @Volatile private var pendingNotice: String? = null
+
+        /** B319: the stream screen leaves [MESSAGE] for the menu. */
+        fun leaveNotice(text: String = MESSAGE) { pendingNotice = text }
+
+        /** B319: the menu takes it once (null = nothing to show). */
+        fun takeNotice(): String? { val t = pendingNotice; pendingNotice = null; return t }
     }
 
     enum class Action { NONE, ASK_KEYFRAME, PICKED_UP, END }
@@ -34,7 +48,7 @@ class ResumeWatch(
     var keyframesAsked = 0L; private set
     var ended = 0L; private set
     var lastPickMs = -1L; private set
-    var decoderResets = 0L; private set
+    @Volatile var decoderResets = 0L; private set
 
     @Volatile private var armedFlag = false
     /** Read from the receive thread too. */
@@ -46,13 +60,30 @@ class ResumeWatch(
         armedFlag = true
         baseFrames = renderedNow
         asked = false
+        giveWays = 0
         returns++
+    }
+
+    private var giveWays = 0
+
+    /**
+     * B319: may the decoder built at [builtAtMs], which has shown [rendered] frames, give way to the hub's next
+     * parameter sets at [nowMs]? Only while the watch is armed, only a decoder that has shown nothing for
+     * [GIVE_WAY_AFTER_MS], and at most [MAX_GIVE_WAY] times a return. A yes is counted as a decoder reset.
+     */
+    @Synchronized
+    fun mayGiveWay(nowMs: Long, builtAtMs: Long, rendered: Long): Boolean {
+        if (!armedFlag || rendered > 0L) return false
+        if (builtAtMs < 0L || nowMs - builtAtMs < GIVE_WAY_AFTER_MS) return false
+        if (giveWays >= MAX_GIVE_WAY) return false
+        giveWays++
+        decoderResets++
+        return true
     }
 
     /** A new decoder from [renderedNow] (its count starts again): the frames are counted from there. */
     fun rebase(renderedNow: Long) {
         baseFrames = renderedNow
-        decoderResets++
     }
 
     /** The stream ended or the activity left again: nothing more to watch. */
@@ -90,7 +121,7 @@ class ResumeWatch(
     fun reportFields(): LinkedHashMap<String, Long> = linkedMapOf(
         "returns" to returns, "picked_up" to pickedUp, "keyframes_asked" to keyframesAsked, "ended" to ended,
         "last_pick_ms" to lastPickMs, "kept_keyframe_shown" to keptShown, "decoder_resets" to decoderResets
-    )
+    ).also { if (ended > 0L) it["code"] = 1L }   // B319: the code was shown (the report's resume_watch.code = 1)
 }
 
 /**

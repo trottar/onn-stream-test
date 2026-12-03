@@ -549,6 +549,11 @@ def onn_app_report(hb_path: Path | None = None, sess_dir: Path | None = None) ->
         except (OSError, ValueError):
             continue
         if rep.get("device_class") == "tv":
+            # B321 (queue CQ): the newest report of the build the onn last sent a heartbeat from (12-03: a removed test
+            # build's report was read after the way back); a report naming no build is taken as before
+            rv = rep.get("app_version")
+            if out["app_version"] and rv and rv != out["app_version"]:
+                continue
             out.update(path=rep.get("path"), decided_by=rep.get("overlay_decided_by"))
             break
     return out

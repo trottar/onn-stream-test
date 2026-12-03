@@ -101,6 +101,8 @@ class LinkDropRecovery:
     _session_end: Any = None
     # B33: no rewind without loss (rewind_needs_loss.Rule; the umbrella or PRIVYHUB_REWIND_NEEDS_LOSS=1). None = today.
     _rewind_needs_loss: Any = None
+    # B318: a returning client's fresh picture (return_keyframe.ReturnKeyframe; only PRIVYHUB_RETURN_KEYFRAME=1). None = today.
+    _return_keyframe: Any = None
 
     def __init__(
         self,
@@ -385,6 +387,9 @@ class LinkDropRecovery:
         # B33: the heartbeat's loss counters, for the release's no-loss rule
         if self._rewind_needs_loss is not None:
             self._rewind_needs_loss.note_heartbeat(record)
+        # B318: the returning client's picture age (None = today)
+        if self._return_keyframe is not None:
+            self._return_keyframe.note_heartbeat(record, now)
 
         with self._lock:
             self._last_heartbeat = dict(record)
@@ -818,6 +823,10 @@ class LinkDropRecovery:
 
             # B8: a hold the client's stall took over resumes at the first fresh heartbeat after the return
             if self._input_hold_b8 is not None and self._input_hold_b8.maybe_resume(self, now):
+                return
+
+            # B318: a returning client gets its fresh picture, also inside a young stall-owned pause (None = today)
+            if self._return_keyframe is not None and self._return_keyframe.tick(self, now, age_ms):
                 return
 
             # B12: v2 holds off a young stall-owned pause (no encoder restart); past 5 s it owns it, once
