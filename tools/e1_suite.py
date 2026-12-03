@@ -195,11 +195,15 @@ STEP_HOLD = "PRIVYHUB_STEP_HOLD_STARVED=1"
 SHOWN_PACE = "PRIVYHUB_SHOWN_PACE=1"
 PRESS_TIMING = "PRIVYHUB_PRESS_TIMING=1"
 # HOME_TRIAL_ON (2026-12-01, session A, evidence/HOME_TRIAL_ON_2026-12-01.md): B266's home trial, A TEST IN
-# PROGRESS, NOT AN ADOPTION (home-trial.conf); the twenty-second line
+# PROGRESS, NOT AN ADOPTION (home-trial.conf); the twenty-second line -- OFF at the user's word, 2026-12-03
+# (HOME_TRIAL_OFF, evidence/HOME_TRIAL_OFF_2026-12-03.md): out of ADOPTED; the constant kept for the way back
 HOME_TRIAL = "PRIVYHUB_HOME_TRIAL=fec"
+# OVERLAY_HOME_ON (2026-12-03, the user's "Yes"; evidence/OVERLAY_HOME_ON_2026-12-03.md): B289 + B305's overlay-home
+# start (overlay-home.conf), the twenty-third line; with HOME_TRIAL off the environ is again exactly twenty-two names
+OVERLAY_HOME = "PRIVYHUB_OVERLAY_HOME_START=1"
 ADOPTED = sorted([LIVE, INDEX, SNES_CORE, RECOVERY, SNES_CAPTURE, OVERLAY, IDENTITY, AUDIO_CODEC, LINK_REPORT,
                   LINK_RECOVERY, RESTART_FAST, RESTART_FAST_UNLOCK, REMOTE, STEP_IN_PLACE, VOD_LOG, PS2, N64, GAMECUBE,
-                  STEP_HOLD, SHOWN_PACE, PRESS_TIMING, HOME_TRIAL])
+                  STEP_HOLD, SHOWN_PACE, PRESS_TIMING, OVERLAY_HOME])
 FLAG_NAMES = ["PRIVYHUB_ADAPTIVE_BITRATE_INJECT", "PRIVYHUB_ADAPTIVE_BITRATE_TOP", "PRIVYHUB_PS1_LOOK",
               "PRIVYHUB_NATIVE_PROFILE_ID", "PRIVYHUB_FEC_SCHEME"]
 RA_CFG = Path.home() / ".config/retroarch/config"
