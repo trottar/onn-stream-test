@@ -268,7 +268,7 @@ class AdoptedApk(unittest.TestCase):
 
     def test_the_preflight_expects_the_home12v_queue_ah_apk(self):
         self.assertEqual(h.ADOPTED_APK_SHA256,
-                         "b35e7179c9664dc3bb8ce82300f015d53c7aab5a7800f4f5ef02acab54d2a5ff")  # ONN_BUILD_F (2026-12-01): build F 248b88a4 / 372
+                         "cb1500bcfa8e51314ac75f0fa33b8ec09240c8dc0d5c1a8286b22f14b4b55bd8")  # ONN_OVERLAY_IN_APP (2026-12-03): build 6b7a1d66 / 389 (F 248b88a4 / 372 before it)
 
 
 

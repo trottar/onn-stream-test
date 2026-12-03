@@ -109,7 +109,11 @@ PKG = "com.safeiot.privyhub"
 # replaced D's e74c1ade... (kept at PrivyHub/app/build/one_build_2cf187c6/), with debug.privyhub.frame_pace=1 on the onn
 # ONN_BUILD_F (2026-12-01, the user's yes; evidence/ONN_BUILD_F_2026-12-01.md): build F (248b88a4 / 372) replaced E's
 # 990770b1... (kept at PrivyHub/app/build/one_build_ab5d6aea/); no debug.privyhub.* property set on the onn (F's defaults)
-EXPECT_APK = "b35e7179c9664dc3bb8ce82300f015d53c7aab5a7800f4f5ef02acab54d2a5ff"
+# ONN_OVERLAY_IN_APP (2026-12-03, the user's choice "1": the new build with PrivyHub's own connection;
+# evidence/ONN_OVERLAY_IN_APP_2026-12-03b.md): build 6b7a1d66 / 389 (kept at PrivyHub/app/build/one_build_6b7a1d66/)
+# replaced F's b35e7179... (kept at ~/onn_overlay_work4/F_app-debug_248b88a4.apk); no debug.privyhub.* property set;
+# the app's stored setting "Use PrivyHub's own connection" on; the Tailscale app on the onn off
+EXPECT_APK = "cb1500bcfa8e51314ac75f0fa33b8ec09240c8dc0d5c1a8286b22f14b4b55bd8"
 LIVE = "PRIVYHUB_ADAPTIVE_BITRATE_MODE=live"
 # E3-S6A (adopted 2026-10-07): the cached guide index through its own drop-in, epg-index.conf; the adopted environ
 # is exactly these two names, at every precondition and teardown
