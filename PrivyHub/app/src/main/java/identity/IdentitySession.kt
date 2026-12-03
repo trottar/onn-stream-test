@@ -284,6 +284,17 @@ class IdentitySession(
         token = null
     }
 
+    /**
+     * B297: the path to the hub changed (the in-app node up or down): the session's declared endpoints are the old
+     * path's, so it ends here, and a setup refused on the old path is not held against the new one.
+     */
+    @Synchronized
+    fun pathChanged() {
+        token = null
+        setupRefusedUntilMs = 0L
+        setupRefusedReason = null
+    }
+
     private fun controlUrl(host: String, path: String): String = "http://$host:$controlPort$path"
 
     companion object {

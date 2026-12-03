@@ -9261,8 +9261,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun openNativeGameStream() {
 
+        // B297: the stream screen gets the stored host, never the menu's loopback (its own gate decides the path;
+        // given loopback it stopped the node on 12-02). The property absent: the same host as today.
         val host =
-            getCompanionHost()
+            if (overlayInApp) PrivyHubIdentity.effectiveHost(this, getStoredCompanionHost()) else getCompanionHost()
 
         if (host.isBlank()) {
 

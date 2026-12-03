@@ -1,5 +1,6 @@
 package com.safeiot.privyhub.streaming
 
+import android.util.Log
 import android.app.Activity
 import com.safeiot.privyhub.identity.PrivyHubIdentity
 import android.content.pm.ActivityInfo
@@ -116,6 +117,8 @@ open class NativeStreamActivity :
     private lateinit var surfaceView: SurfaceView
     private lateinit var statusView: TextView
     private lateinit var stabilizationOverlay: TextView
+
+    private val GATE_BOUND_MS = 45_000L
 
     private val uiHandler =
         Handler(
@@ -284,6 +287,22 @@ open class NativeStreamActivity :
     @Volatile
     private var overlayChoice: OverlayInApp.Choice? = null
     private var overlayChoosing = false
+
+    // B297: the stream screen's bound on finding its path (the sign-in's own 5 minutes are the user's, not counted)
+    private var gateGaveUp = false
+    private var overlayConnAtStart: String? = null
+    private val gateBound: Runnable = object : Runnable {
+        override fun run() {
+            if (!overlayChoosing || isFinishing || isDestroyed) return
+            if (OverlayGate.signInShowing) { uiHandler.postDelayed(this, 5_000L); return }
+            gateGaveUp = true
+            overlayChoosing = false
+            val code = StreamStartCode.GATE_TIMEOUT
+            Log.w(OverlayRuntime.TAG, "stream start failed code=$code")
+            OverlayRuntime.lastFailure = code
+            statusView.text = "Stream not started. Code: $code"
+        }
+    }
 
     @Volatile
     private var cachedSessionReport:
@@ -699,12 +718,29 @@ open class NativeStreamActivity :
         if (overlayChoice == null && overlayInApp) {
             if (overlayChoosing) return
             overlayChoosing = true
-            statusView.text = "Finding the hub…"
+            // B297: says what it waits for, and gives up with a code within a bound
+            statusView.text = "Connecting to the hub through the private network (up to ${GATE_BOUND_MS / 1000} s)…"
+            gateGaveUp = false
+            uiHandler.postDelayed(gateBound, GATE_BOUND_MS)
             OverlayGate.ensure(this, host) { choice ->
+                uiHandler.removeCallbacks(gateBound)
+                if (gateGaveUp) return@ensure
                 overlayChoosing = false
                 overlayChoice = choice
+                if (choice.path == "none") {
+                    // B297: no path (the code is on the TV and in the log): the stream is not started
+                    statusView.text = "Stream not started. Code: ${choice.why.removePrefix("overlay_")}"
+                    return@ensure
+                }
                 if (choice.path == "overlay_in_app") {
                     intent.putExtra(EXTRA_COMPANION_HOST, choice.dialHost)
+                }
+                // B299: relayed is said, never hidden: the stream starts anyway, the TV shows one line, the report keeps it
+                overlayConnAtStart = if (choice.path == "overlay_in_app") OverlayRuntime.conn() else null
+                Log.i(OverlayRuntime.TAG, "stream start path=${choice.path} why=${choice.why}" +
+                    (overlayConnAtStart?.let { " conn=$it" } ?: ""))
+                if (overlayConnAtStart == "relayed") {
+                    android.widget.Toast.makeText(this, OverlayInApp.RELAYED_LINE, android.widget.Toast.LENGTH_LONG).show()
                 }
                 if (!isFinishing && !isDestroyed) startSession(surface)
             }
@@ -1241,6 +1277,15 @@ open class NativeStreamActivity :
                         error.message
                             ?: "Unknown error"
                     )
+
+                // B297: under the property, a start call not sent or not answered is a code (log, screen, next
+                // report), never a raw message with an address (absent = today's line)
+                val startCode = if (overlayChoice != null) StreamStartCode.of(error) else null
+                if (startCode != null) {
+                    Log.w(OverlayRuntime.TAG, "stream start failed code=$startCode")
+                    OverlayRuntime.lastFailure = startCode
+                    hostMetadataError = "code $startCode"
+                }
 
                 runOnUiThread {
                     streamState =
@@ -2581,6 +2626,7 @@ open class NativeStreamActivity :
             root.put("path", c.path)
             root.put("path_why", c.why)
             if (c.path == "overlay_in_app") root.put("overlay_conn", OverlayRuntime.conn())
+            overlayConnAtStart?.let { root.put("overlay_conn_start", it) }   // B299
         }
         // B292: the last in-app start's failure code, in the next report (null = none, or the property absent)
         if (overlayChoice != null) OverlayRuntime.takeLastFailure()?.let { root.put("overlay_fail", it) }
@@ -3963,6 +4009,13 @@ open class NativeStreamActivity :
                 publishStreamStatus()
                 updateStabilizationOverlay()
                 return
+            }
+            // B298: under the property the give-up is a code too (log, next report): never a bare line
+            if (overlayChoice != null) {
+                val snap = decoder?.snapshot()
+                val code = StreamStartCode.ofStall(snap?.queuedFrames ?: 0L, snap?.renderedFrames ?: 0L, stabilizationPhase)
+                Log.w(OverlayRuntime.TAG, "stream start failed code=$code")
+                OverlayRuntime.lastFailure = code
             }
             failStabilization(
                 "Stability timeout — game remains paused"

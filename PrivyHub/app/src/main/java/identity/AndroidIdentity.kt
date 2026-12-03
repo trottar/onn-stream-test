@@ -88,6 +88,11 @@ object PrivyHubIdentity {
         session?.endSessionLocally()   // a new host is a new session
     }
 
+    /** B297: the in-app node came up or went down: the next call sets a session up on the new path. */
+    fun pathChanged() {
+        session?.pathChanged()
+    }
+
     /**
      * G3-S3: the host every call goes to. The setting off, or no hub host:
      * `companionHost` as given (today). The setting on and a hub host set: the hub host.
@@ -194,7 +199,9 @@ object PrivyHubIdentity {
 
     private object UdpRoute : IdentitySession.LocalRoute {
         override fun localAddressFor(host: String, port: Int): String? =
-            try {
+            // B297: through the in-app node the media endpoint is the node's own overlay address (the stream comes
+            // to it, then over loopback to the receiver), never loopback and never another interface's address
+            com.safeiot.privyhub.streaming.OverlayRuntime.ownAddress() ?: try {
                 DatagramSocket().use { socket ->
                     socket.connect(InetAddress.getByName(host), port)
                     socket.localAddress?.takeIf { !it.isAnyLocalAddress }?.hostAddress
@@ -206,7 +213,8 @@ object PrivyHubIdentity {
         // G3-S3: the overlay interface (the Tailscale app's tunnel): an up
         // interface holding an IPv4 address in the overlay block. Nothing is sent.
         override fun overlayAddress(): String? =
-            try {
+            // B297: the in-app node's own address while it carries the path; else the Tailscale app's tunnel
+            com.safeiot.privyhub.streaming.OverlayRuntime.ownAddress() ?: try {
                 NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
                     .filter { it.isUp && !it.isLoopback }
                     .flatMap { it.inetAddresses.toList() }

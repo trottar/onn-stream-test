@@ -8,8 +8,12 @@ set -euo pipefail
 SERIAL=emulator-5580
 ADB="$HOME/Android/Sdk/platform-tools/adb"
 game_running() {
-  curl -sS -m 5 http://localhost:8765/status | python3 -I -c \
-    'import sys,json; s=json.load(sys.stdin).get("active_source") or {}; print("yes" if s.get("runner_running") or s.get("id") else "no")'
+  # B298: a game is the games plugin's `active` (the e3 check's game_active); the source runner as before. Unread = yes.
+  g=$(curl -sS -m 5 http://localhost:8765/plugins/games/status 2>/dev/null | python3 -I -c \
+    'import sys,json; s=json.load(sys.stdin); print("yes" if s.get("active") or s.get("paused") else "no")' 2>/dev/null || echo yes)
+  r=$(curl -sS -m 5 http://localhost:8765/status 2>/dev/null | python3 -I -c \
+    'import sys,json; s=json.load(sys.stdin).get("active_source") or {}; print("yes" if s.get("runner_running") or s.get("id") else "no")' 2>/dev/null || echo yes)
+  [ "$g" = no ] && [ "$r" = no ] && echo no || echo yes
 }
 case "${1:-}" in
   game-running) game_running ;;

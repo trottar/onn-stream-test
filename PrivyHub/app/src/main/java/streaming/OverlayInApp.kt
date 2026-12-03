@@ -34,6 +34,8 @@ object OverlayInApp {
     const val CONTROL_URL_PROPERTY = "debug.privyhub.overlay_control_url"
     const val PROBE_MS = 300
     const val LOOPBACK = "127.0.0.1"
+    /** B299: the TV's line when the in-app node starts a stream through a relay (it may become direct later). */
+    const val RELAYED_LINE = "Connected through a relay, not directly: the picture may lag until a direct path is found."
     const val NODE_NAME = "privyhub-app"
     const val STATE_DIR = "overlay"   // files/overlay: private, kept out of backups (res/xml rules)
 
@@ -120,13 +122,38 @@ object OverlayInApp {
             ""
         }
 
-    /** B292: the default route's interface and gateway from Android's LinkProperties ("" when not known). */
+    /** B299: one network as the route choice sees it (pure, for the test). */
+    data class NetFacts(val active: Boolean, val vpn: Boolean, val internet: Boolean, val ifName: String, val gateway: String)
+
+    /**
+     * B299: the network whose route the node takes as its default: never a VPN (the Tailscale app's tunnel has no
+     * gateway: with it active the node had no home router on the onn — no port mapping, and the fallback reads that
+     * SELinux denies), the active one first, then any with the Internet and a gateway.
+     */
+    fun pickDefaultRoute(nets: List<NetFacts>): Pair<String, String> {
+        val real = nets.filter { !it.vpn && it.ifName.isNotEmpty() }
+        val pick = real.firstOrNull { it.active && it.gateway.isNotEmpty() }
+            ?: real.firstOrNull { it.internet && it.gateway.isNotEmpty() }
+            ?: real.firstOrNull { it.active } ?: real.firstOrNull { it.internet }
+        return if (pick == null) Pair("", "") else Pair(pick.ifName, pick.gateway)
+    }
+
+    /** B292 / B299: the default route's interface and gateway from Android's LinkProperties ("" when not known). */
+    @Suppress("DEPRECATION")
     fun defaultRoute(context: android.content.Context): Pair<String, String> =
         try {
             val cm = context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
-            val lp = cm.getLinkProperties(cm.activeNetwork)
-            val gw = lp?.routes?.firstOrNull { it.isDefaultRoute && it.gateway != null }?.gateway?.hostAddress.orEmpty()
-            Pair(lp?.interfaceName.orEmpty(), gw)
+            val active = cm.activeNetwork
+            val facts = cm.allNetworks.mapNotNull { net ->
+                val lp = cm.getLinkProperties(net) ?: return@mapNotNull null
+                val caps = cm.getNetworkCapabilities(net)
+                val gw = lp.routes.firstOrNull { it.isDefaultRoute && it.gateway != null && !it.gateway!!.isAnyLocalAddress }
+                    ?.gateway?.hostAddress.orEmpty()
+                NetFacts(net == active, caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == true,
+                         caps?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) == true,
+                         lp.interfaceName.orEmpty(), gw)
+            }
+            pickDefaultRoute(facts)
         } catch (_: Throwable) {
             Pair("", "")
         }
@@ -156,6 +183,12 @@ object OverlayInApp {
     }
 
     /** A local name or address: private / link-local IPv4, a one-label name, or .local / .lan / .home.arpa / .internal. */
+    /** B297: the loopback forms a caller can hold (the menu's dial host while the node is up). */
+    fun isLoopbackHost(h: String): Boolean {
+        val x = h.trim().lowercase().removePrefix("[").removeSuffix("]")
+        return x == "localhost" || x == "::1" || (isIpv4(x) && x.startsWith("127."))
+    }
+
     fun isLocalHost(h: String): Boolean {
         val x = h.trim().lowercase().removeSuffix(".")
         if (x.isEmpty()) return false
@@ -185,6 +218,8 @@ interface OverlayLibrary {
     /** B292: the device's interfaces (JSON); returns how many. */
     fun setInterfaces(json: String): Int
     fun setDefaultRoute(ifName: String, gateway: String)
+    /** B297: the node's own overlay IPv4 once running ("" before): the media endpoint the app declares. */
+    fun overlayAddress(): String
     fun start(stateDir: String, controlUrl: String, nodeName: String, hubName: String)
     /** null = up and the hub found; else the error's kind (`sign_in_needed`, `sign_in_refused`, `hub_not_found`, `timeout`, `error`). */
     fun waitUp(timeoutMs: Long): String?
@@ -224,6 +259,8 @@ class ReflectiveOverlayLibrary : OverlayLibrary {
     override fun start(stateDir: String, controlUrl: String, nodeName: String, hubName: String) {
         call("start", stateDir, controlUrl, nodeName, hubName)
     }
+
+    override fun overlayAddress(): String = (call("overlayAddress") as? String).orEmpty()
 
     override fun waitUp(timeoutMs: Long): String? =
         try {
@@ -275,11 +312,20 @@ object OverlayRuntime {
     fun hostFor(storedHost: String, enabled: Boolean): String =
         if (enabled && active) OverlayInApp.LOOPBACK else storedHost
 
+    /** B297: the node's own overlay address while the in-app path is active; null otherwise (never logged). */
+    fun ownAddress(): String? =
+        if (!active) null else try { lib?.overlayAddress()?.takeIf { OverlayInApp.isIpv4(it) } } catch (_: Throwable) { null }
+
+    /** B297: the stored host the running node was brought up for (the menu's real host, never loopback). */
+    @Volatile var upFor: String? = null
+
     /** Another path was chosen: loopback no more, and the in-app node stopped (it is off, not idle). */
     @Synchronized
     fun setDirect() {
         active = false
+        upFor = null
         if (started) {
+            try { Log.i(TAG, "node stopped (another path chosen)") } catch (_: RuntimeException) {}   // JVM tests: no Log
             try { lib?.stop() } catch (_: Throwable) {}
             started = false
             forwarding = false
@@ -370,7 +416,7 @@ object OverlayRuntime {
     /** Tests only. */
     @Synchronized
     fun resetForTest() {
-        lib = null; started = false; forwarding = false; active = false; libraryLoads = 0; lastFailure = null
+        lib = null; started = false; forwarding = false; active = false; libraryLoads = 0; lastFailure = null; upFor = null
     }
 }
 
@@ -380,17 +426,48 @@ object OverlayRuntime {
  * the UI thread with the choice (a failed in-app start falls back to today's host, its why said).
  */
 object OverlayGate {
+    /**
+     * B297: the host a gate decides for. A caller may hold the menu's loopback (the menu's calls go to the forwarders
+     * while the node is up); the gate then decides for the host the node was brought up for. Loopback with no node
+     * known is a code, never a path: deciding "direct" for loopback stopped the node under the stream screen on
+     * 12-02 (no start call, the forwarders refused). Returns (host, null) or (null, code).
+     */
+    fun resolveStored(asked: String, upFor: String?): Pair<String?, String?> {
+        val a = asked.trim()
+        if (!OverlayInApp.isLoopbackHost(a)) return Pair(a, null)
+        val known = upFor?.trim().orEmpty()
+        return if (known.isNotEmpty() && !OverlayInApp.isLoopbackHost(known)) Pair(known, null) else Pair(null, "loopback_host")
+    }
+
+    /** True while the sign-in's code is on the screen (a stream screen's bound waits for the user then). */
+    @Volatile var signInShowing = false
+
     private const val WAIT_MS = 8000L
     private const val SLOW_CONTROL_WAIT_MS = 20_000L
     private const val SIGN_IN_WAIT_MS = 5L * 60L * 1000L
 
-    fun ensure(activity: Activity, storedHost: String, done: (OverlayInApp.Choice) -> Unit) {
+    fun ensure(activity: Activity, askedHost: String, done: (OverlayInApp.Choice) -> Unit) {
         val ui = Handler(Looper.getMainLooper())
         Thread({
+            val (resolved, bad) = resolveStored(askedHost, OverlayRuntime.upFor)
+            if (resolved == null) {
+                val code = bad ?: "loopback_host"
+                Log.w(OverlayRuntime.TAG, "start failed code=$code")
+                OverlayRuntime.lastFailure = code
+                ui.post {
+                    if (!activity.isFinishing) failedLine(activity, code)
+                    done(OverlayInApp.Choice("none", "overlay_$code", askedHost))
+                }
+                return@Thread
+            }
+            val storedHost: String = resolved
             val measure = OverlayInApp.modeFromSystem() == 2
             val first = OverlayInApp.choose(storedHost, OverlayInApp.vpnUp(activity), measure) { OverlayInApp.lanProbe(it) }
             if (first.path != "overlay_in_app") {
+                Log.i(OverlayRuntime.TAG, "start path=${first.path} why=${first.why}")   // B297: every decision said
+                val wasActive = OverlayRuntime.active
                 OverlayRuntime.setDirect()
+                if (wasActive) com.safeiot.privyhub.identity.PrivyHubIdentity.pathChanged()
                 ui.post { done(first) }
                 return@Thread
             }
@@ -399,6 +476,9 @@ object OverlayGate {
             val url = OverlayInApp.controlUrlFromSystem()
             val platform = OverlayRuntime.Platform({ OverlayInApp.interfacesJson() }, { OverlayInApp.defaultRoute(activity) })
             Log.i(OverlayRuntime.TAG, "start path=overlay_in_app why=${first.why}")
+            OverlayInApp.defaultRoute(activity).let { (i, g) ->   // B299: what the node is told (no address)
+                Log.i(OverlayRuntime.TAG, "route given=${i.isNotEmpty()} gateway=${g.isNotEmpty()}")
+            }
             var outcome = OverlayRuntime.bringUp(files, hub, url, WAIT_MS, platform)
             // a slow first answer from the sign-in server: one longer wait before the code is final
             if (outcome is OverlayRuntime.Outcome.Failed && outcome.why == "control_unreachable")
@@ -407,18 +487,25 @@ object OverlayGate {
             val deadline = System.currentTimeMillis() + SIGN_IN_WAIT_MS
             var said = false
             while (outcome is OverlayRuntime.Outcome.NeedsSignIn && System.currentTimeMillis() < deadline) {
+                signInShowing = true
                 val o = outcome
                 if (!said) { Log.i(OverlayRuntime.TAG, "state=sign_in_needed code_shown=${o.qrPng != null}"); said = true }
                 if (dialog == null) ui.post { if (!activity.isFinishing && dialog == null) dialog = signInDialog(activity, o).also { it.show() } }
                 outcome = OverlayRuntime.bringUp(files, hub, url, 2000L, platform)
             }
+            signInShowing = false
             val code = when (outcome) {
                 is OverlayRuntime.Outcome.Ready -> null
                 is OverlayRuntime.Outcome.NeedsSignIn -> "sign_in_not_done"
                 is OverlayRuntime.Outcome.Failed -> outcome.why
             }
             val result = if (code == null) first else OverlayInApp.Choice("direct", "overlay_$code", storedHost)
-            if (code == null) Log.i(OverlayRuntime.TAG, "state=ready conn=${OverlayRuntime.conn()}")
+            if (code == null) {
+                // B297: a newly active node is a new path: the hub's session is set up again on it
+                if (OverlayRuntime.upFor == null) com.safeiot.privyhub.identity.PrivyHubIdentity.pathChanged()
+                OverlayRuntime.upFor = storedHost
+                Log.i(OverlayRuntime.TAG, "state=ready conn=${OverlayRuntime.conn()}")
+            }
             else {
                 // B292: never silent: the code in the log, on the TV, and in the next report
                 Log.w(OverlayRuntime.TAG, "start failed code=$code")
@@ -460,5 +547,39 @@ object OverlayGate {
             .setView(box)
             .setCancelable(false)
             .create()
+    }
+}
+
+/**
+ * B297: why a stream screen's start call failed under the overlay property, as a short code (no address). On 12-02 the
+ * start call was refused on loopback (the forwarders stopped under it) and the screen said only the raw message.
+ */
+object StreamStartCode {
+    const val GATE_TIMEOUT = "gate_timeout"
+
+    fun of(error: Throwable): String {
+        var e: Throwable? = error
+        var depth = 0
+        while (e != null && depth < 5) {
+            when (e) {
+                is java.net.ConnectException -> return "start_not_sent"        // nothing listening: never left the TV
+                is java.net.SocketTimeoutException -> return "start_no_answer"
+                is java.net.UnknownHostException -> return "start_no_name"
+                is org.json.JSONException -> return "start_bad_answer"
+                is IllegalStateException -> return "start_refused"            // the hub answered: not active
+                is java.io.IOException -> return "start_cut_off"
+            }
+            e = e.cause; depth++
+        }
+        return "start_failed"
+    }
+
+    /** B298: the start gate gave up (Stability timeout). The decoder took frames and showed none = its own stall
+     *  (two of eight emulator streams, the network clean); else the phase it waited in, or "not_stable". */
+    fun ofStall(queued: Long, rendered: Long, phase: String): String = when {
+        queued > 0L && rendered == 0L -> "decoder_no_output"
+        phase.isNotBlank() && !phase.startsWith("Stability") ->
+            "stuck_" + phase.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')
+        else -> "not_stable"
     }
 }

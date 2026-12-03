@@ -51,8 +51,13 @@ log upload compiled out) and `-trimpath -ldflags "-s -w -buildid="`, into `~/pri
 
 | file | sha256 | size |
 |---|---|---|
-| `privyoverlay.aar` (B292, three ABIs) | `77af13ef72386b85322f66241d71ef9dedac73c242fb4a1f2599722caed0e1a2` | 25,584,403 bytes |
-| `privyoverlay-sources.jar` | `4854c6b133ada18ba2b1ee337708edd0445603ac47e2db28eb9da004addb3802` | 7,847 bytes |
+| `privyoverlay.aar` (**B297, CM**: adds the node's own overlay address; three ABIs) | `8c173f0e15aac3389a5f5f107e915283c50ad5c319125444837f49b121b9c3f2` | 25,626,482 bytes |
+| `privyoverlay-sources.jar` (CM) | `d542e35bc8acee023d6d237414c4c11ab1518a85e27f7951666e538f9668bcc6` | 8,004 bytes |
+| `privyoverlay.aar` (B292, three ABIs; superseded by CM's) | `77af13ef72386b85322f66241d71ef9dedac73c242fb4a1f2599722caed0e1a2` | 25,584,403 bytes |
+| `privyoverlay-sources.jar` (B292) | `4854c6b133ada18ba2b1ee337708edd0445603ac47e2db28eb9da004addb3802` | 7,847 bytes |
+
+CM's library (built twice: the same hash; the pin in `overlay/AAR_PIN`): **armeabi-v7a** 21,094,736 bytes,
+**arm64-v8a** 21,964,872, **x86_64** 23,593,768 (each about 1.6 KB more than B292's).
 
 B292's library (built twice: the same hash) carries **armeabi-v7a** (the onn's only ABI) 21,093,216 bytes,
 **arm64-v8a** 21,963,240 and **x86_64** (the emulator's, for its test build only) 23,592,104. The app's build keeps

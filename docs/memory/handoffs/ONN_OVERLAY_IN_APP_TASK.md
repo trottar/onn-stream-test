@@ -1,8 +1,98 @@
 ---
 memory_schema: 1
-as_of: 2026-12-02
-status: TASK HANDOFF — session A, on the user's go. Rewritten by session B (queue CL, B295) after the 12-02 sitting stopped at the sign-in; NOT RUN. The in-app node (B292's library, proven in the emulator by B293) against the Tailscale app, on the onn on the house's Wi-Fi, both parts read by the sampler through the overlay. The first version (B290) is kept below the line. Design: handoffs/APP_OVERLAY_DESIGN.md §5
+as_of: 2026-12-03
+status: TASK HANDOFF — session A, on the user's go. Rewritten by session B (queue CM, B300) after B298 ran whole streams through the in-app node in the emulator; NOT RUN on the onn. The in-app node against the Tailscale app, on the onn on the house's Wi-Fi, both parts read by the sampler through the overlay; a 60-second stream through the in-app node first, and no part unless it passes. The earlier texts (B295, B290) are kept below the line. Design: handoffs/APP_OVERLAY_DESIGN.md §5
 ---
+
+# ONN OVERLAY IN APP — the Tailscale app against the in-app node, one sitting on the onn (third try)
+
+Words to the user: **"the Tailscale app"** (never "the system overlay app"), **"a normal game"**, one plain step at
+a time, nothing about adb at the TV. **Every wait has a length said with it** ("about two minutes"); a step that
+runs past what was said gets a new length said before it runs on. Records still say "the overlay".
+
+## 0. The proof this rests on (session A reads it; the user hears none of it)
+- **`evidence/B297_OVERLAY_STREAM_PROOF_2026-12-03.md`**, sha256 **`e53326ee1c0e5dab65a8f27c61d0a6853732bf8e6c3f2ef523dd0883b59f4dcb`** (as written by queue CM). In the
+  hub's Android 14 emulator, from the app's own menu: **whole streams through the in-app node** — pictures for over
+  three minutes under each value, five starts and ends in a row under value `1` and value `2` on the final build,
+  `path: overlay_in_app`, direct, 0 lost, the game ended each time, the hub's rows from the app node's address.
+  Library **`8c173f0e…`** (`overlay/AAR_PIN`); test APK (x86_64, emulator only) `0cb05aaf…`.
+- **What 12-02 hit, fixed by CM (B297)** — the build must come from a tree with CM committed:
+  the stream screen stopped the node itself (it took the menu's loopback host for "not local"), so no start call
+  left the TV; the session declared the Tailscale app's address instead of the node's; the default route named the
+  Tailscale app's tunnel (the three SELinux denials, no port mapping).
+- **Not proven by the emulator:** 32-bit ARM under a stream; the onn's own decoder; the house's Wi-Fi. The
+  emulator's decoder stalled in 3 of 21 streams (its own; the network clean) — so the first check below reads
+  frames shown, not only frames received.
+- **The codes.** A failed step shows its code on the TV, logs `PrivyHubOverlay: … code=<code>` and puts
+  `overlay_fail` in the next report. Read the code; nothing else is needed to know where it stopped:
+
+  | code | means |
+  |---|---|
+  | `netlink_denied`, `no_interfaces`, `interfaces`, `state_dir`, `port_in_use`, `start_other` | the node did not start (B292's table, below the line) |
+  | `control_unreachable`, `no_sign_in_code`, `sign_in_not_done`, `sign_in_refused` | a sign-in was wanted and did not happen |
+  | `hub_not_found`, `timeout`, `forwarder_<kind>`, `library_missing`, `no_hub_name`, `error` | as in B295's table, below the line |
+  | `loopback_host` | the stream screen was handed a loopback host and the node is up for no Hub host (CM: should not happen) |
+  | `gate_timeout` | the stream screen waited 45 s for its path (the sign-in's own minutes not counted) |
+  | `start_not_sent` | the start call found nothing listening on the TV (12-02's failure) |
+  | `start_no_answer`, `start_cut_off`, `start_no_name`, `start_bad_answer`, `start_refused`, `start_failed` | the start call left and was not answered / was cut / no name / a bad answer / the hub said no / other |
+  | `decoder_no_output` | the stream came and the TV's decoder showed nothing for 15 s |
+  | `stuck_<phase>`, `not_stable` | the start gate waited 15 s in that phase / frames came but never steady |
+
+## 1. Before anything
+- Queue CM committed; `git status --short` empty. Nobody playing. Only `privyhub-companion` and `privyhub-diag`
+  active (and the review timer); read the companion's lines, do not assume a count (twenty-two with the home trial).
+- **The onn's in-app node is already signed in** (2026-12-03 00:51Z; its copy is in the app's files, which F's
+  `install -r` kept). **No phone step** unless the TV shows a code; if it does, §4 of B295 below, word for word.
+- The onn: F, the house's Wi-Fi, the Tailscale app on, the Hub host the hub's one-label name, every `debug.privyhub.*`
+  empty (read, do not change).
+
+## 2. The Tailscale app on the TV — checked before every step that goes through it
+Every step from the hub to the onn goes through the Tailscale app on the TV: adb, the install, the property, the
+sampler's reads, and part S's stream. **Before each, read that it is up:** on the hub, `tailscale status --json`,
+the onn's own peer entry (the TV's, not an app node), `Online` true — held in a variable, never printed.
+**Down:** say to the user, and nothing else: "Please open the Tailscale app on the TV and switch it on. Tell me
+when it says Connected." Read again after their word; still down after two tries: stop, the way back's last step at
+their word, one KNOWN_ISSUES line. (12-02: it went down once mid-setup.)
+
+## 3. The way back (written first), the build, the install
+As B295's §3 below, with: **the build from the tree with CM committed**; `sha256sum
+~/privyhub_toolchains/out/privyoverlay.aar` = **`8c173f0e…`** first (`overlay/build_aar.sh` rebuilds it to the
+same hash); `-Pprivyhub.abi=armeabi-v7a`, about 18.9 MB; its sha256 and size written before the install. To the
+user before the install: "I am putting a new PrivyHub on the TV. It takes about two minutes; nothing to do."
+Then `setprop debug.privyhub.overlay_in_app 2`. The Hub host is the hub's name: `overlay_hub` not set.
+
+## 4. The first check: one 60-second stream through the in-app node, read on the hub — before any part
+- **Nothing of the parts runs before it** (no drop-in, no restart, no pre-registered order).
+- To the user: "Please open PrivyHub on the TV and start a normal game — no need to load a save. Play for one
+  minute; I will tell you when to stop." At **60 s**, on the hub: `python3 -I PrivyHub/overlay/node_read.py`
+  (the node's status a minute in: online, direct or relayed, and the rate the hub sends it). Then: "Thank you —
+  please go back to the PrivyHub menu and choose Don't Save." The game ended (`/plugins/games/status`).
+- **Read:** the raw client report: `path: overlay_in_app`, `path_why: measure`, `overlay_conn` / `overlay_conn_start`,
+  no `overlay_fail`; **frames shown** (`decoder.rendered_frames`) at least 90 % of frames received; lost after FEC
+  and late frames a minute; the companion's log: the stream's start came **from the app node's own overlay
+  address** (compared in memory with the node's entry; never written).
+- **Pass =** path `overlay_in_app`, no code, pictures shown, the start from the app node. **Relayed is not a fail**:
+  say it, keep it in the pre-registration, read it again a minute into part I.
+- **Not passed:** the code (§0) or what is missing, said in one plain sentence to the user ("The test did not work;
+  we will stop here tonight, and I will put the TV back as it was — about five minutes."); no part; the way back;
+  the record's first line says so.
+
+## 5. The parts — only after §4 passed
+As B295's §5-§7 below (S and I, 7 minutes each, the order drawn and pre-registered, the rule), with:
+- before each part, §2's check; between parts, to the user: "I am setting up the second part — about three
+  minutes. Please stay on the PrivyHub menu.";
+- in part I, a minute in: `node_read.py` again (direct or relayed, said in the record);
+- the hub's line for the parts (the sitting's two drop-ins, one restart): to the user first, "The hub restarts
+  — about a minute; the TV may say the hub is away."
+
+## 6. At the close
+As B295's §8 below. The record: `evidence/ONN_OVERLAY_IN_APP_<date>.md`, ten lines first (§4's verdict first, then
+the pre-registration and its hash, the parts, the rule's verdict, any code, the way back). Nothing committed. No
+address, endpoint, node name, sign-in link, SSID, title or pad id.
+
+---
+
+## The second version (B295, run 12-02: signed in, then no stream), kept as written
 
 # ONN OVERLAY IN APP — the Tailscale app against the in-app node, one sitting on the onn (second try)
 

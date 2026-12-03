@@ -83,6 +83,8 @@ class B288OverlayInAppTest {
         override fun prepare(filesDir: String): String { platform += "prepare"; return "$filesDir/overlay" }
         override fun setInterfaces(json: String): Int { platform += "interfaces:${json.length}"; return ifaces }
         override fun setDefaultRoute(ifName: String, gateway: String) { platform += "route:$ifName" }
+        var own = "100.101.7.8"
+        override fun overlayAddress(): String = own
         override fun start(stateDir: String, controlUrl: String, nodeName: String, hubName: String) {
             calls += "start"; startedWith = listOf(controlUrl, nodeName, hubName)
         }
@@ -243,6 +245,93 @@ class B288OverlayInAppTest {
         assertFalse(gate.contains("signInLink"))          // never the link in a log line
         val nsa = File("src/main/java/streaming/NativeStreamActivity.kt").readText()
         assertTrue(nsa.contains("OverlayRuntime.takeLastFailure()?.let { root.put(\"overlay_fail\", it) }"))
+    }
+
+    // ---- B297 ----
+
+    @Test fun theStreamScreensLoopbackIsTheMenusHost() {
+        assertEquals(Pair("privyhub", null), OverlayGate.resolveStored("127.0.0.1", "privyhub"))
+        assertEquals(Pair("privyhub", null), OverlayGate.resolveStored("localhost", "privyhub"))
+        assertEquals(Pair(null, "loopback_host"), OverlayGate.resolveStored("127.0.0.1", null))
+        assertEquals(Pair(null, "loopback_host"), OverlayGate.resolveStored("127.0.0.1", "127.0.0.1"))
+        assertEquals(Pair("192.168.4.10", null), OverlayGate.resolveStored(" 192.168.4.10 ", "privyhub"))
+        // 12-02: deciding for loopback itself chose "direct" and stopped the node under the stream screen
+        assertEquals("direct", OverlayInApp.choose("127.0.0.1", measure = true, lanAnswers = { true }).path)
+    }
+
+    @Test fun ownAddressOnlyWhileActive() {
+        val lib = FakeLib()
+        OverlayRuntime.libraryFactory = { lib }
+        assertEquals(null, OverlayRuntime.ownAddress())
+        assertTrue(OverlayRuntime.bringUp(dir, "privyhub", "", 100) is OverlayRuntime.Outcome.Ready)
+        assertEquals("100.101.7.8", OverlayRuntime.ownAddress())
+        lib.own = ""
+        assertEquals(null, OverlayRuntime.ownAddress())
+        lib.own = "100.101.7.8"
+        OverlayRuntime.setDirect()
+        assertEquals(null, OverlayRuntime.ownAddress())
+        assertEquals(null, OverlayRuntime.upFor)
+    }
+
+    @Test fun startCallCodes() {
+        assertEquals("start_not_sent", StreamStartCode.of(java.net.ConnectException("Failed to connect")))
+        assertEquals("start_no_answer", StreamStartCode.of(java.net.SocketTimeoutException()))
+        assertEquals("start_cut_off", StreamStartCode.of(java.io.IOException("unexpected end of stream")))
+        assertEquals("start_refused", StreamStartCode.of(IllegalStateException("Native stream did not remain active")))
+        assertEquals("start_bad_answer", StreamStartCode.of(org.json.JSONException("x")))
+        assertEquals("start_not_sent", StreamStartCode.of(RuntimeException(java.net.ConnectException())))
+        assertEquals("start_failed", StreamStartCode.of(RuntimeException("?")))
+    }
+
+    /** B298: the start gate's give-up is a code: the decoder's own stall, the phase it waited in, or not stable. */
+    @Test fun stallCodes() {
+        assertEquals("decoder_no_output", StreamStartCode.ofStall(3928, 0, "Stabilizing"))
+        assertEquals("stuck_starting_encoder", StreamStartCode.ofStall(0, 0, "Starting encoder"))
+        assertEquals("stuck_synchronizing_video", StreamStartCode.ofStall(0, 0, "Synchronizing video"))
+        assertEquals("not_stable", StreamStartCode.ofStall(500, 120, ""))
+        assertEquals("not_stable", StreamStartCode.ofStall(500, 120, "Stability timeout — game remains paused"))
+        val nsa = File("src/main/java/streaming/NativeStreamActivity.kt").readText()
+        val i = nsa.indexOf("StreamStartCode.ofStall(")
+        assertTrue(i > 0 && nsa.indexOf("\"Stability timeout — game remains paused\"", i) in i..i + 600)
+    }
+
+    /** The stream screen: a bound, a code for a start not sent, the stored host from the menu, never silent. */
+    @Test fun theStreamScreenIsNeverSilentInTheSource() {
+        val nsa = File("src/main/java/streaming/NativeStreamActivity.kt").readText()
+        assertTrue(nsa.contains("uiHandler.postDelayed(gateBound, GATE_BOUND_MS)"))
+        assertTrue(nsa.contains("val code = StreamStartCode.GATE_TIMEOUT"))
+        assertTrue(nsa.contains("val startCode = if (overlayChoice != null) StreamStartCode.of(error) else null"))
+        assertTrue(nsa.contains("Log.w(OverlayRuntime.TAG, \"stream start failed code=\$startCode\")"))
+        assertTrue(nsa.contains("Log.i(OverlayRuntime.TAG, \"stream start path=\${choice.path} why=\${choice.why}\" +"))
+        assertTrue(nsa.contains("if (choice.path == \"none\") {"))
+        val main = File("src/main/java/MainActivity.kt").readText()
+        assertTrue(main.contains("if (overlayInApp) PrivyHubIdentity.effectiveHost(this, getStoredCompanionHost()) else getCompanionHost()"))
+        val gate = File("src/main/java/streaming/OverlayInApp.kt").readText()
+        assertTrue(gate.contains("val (resolved, bad) = resolveStored(askedHost, OverlayRuntime.upFor)"))
+        val id = File("src/main/java/identity/AndroidIdentity.kt").readText()
+        assertEquals(2, Regex("OverlayRuntime\\.ownAddress\\(\\) \\?: try").findAll(id).count())
+    }
+
+    // ---- B299 ----
+
+    @Test fun theDefaultRouteIsNeverTheTailscaleAppsTunnel() {
+        val tun = OverlayInApp.NetFacts(active = true, vpn = true, internet = true, ifName = "tun0", gateway = "")
+        val wifi = OverlayInApp.NetFacts(active = false, vpn = false, internet = true, ifName = "wlan0", gateway = "192.168.4.1")
+        // the onn on 12-02/03: the Tailscale app's tunnel active, no gateway: now the Wi-Fi's route
+        assertEquals(Pair("wlan0", "192.168.4.1"), OverlayInApp.pickDefaultRoute(listOf(tun, wifi)))
+        assertEquals(Pair("wlan0", "192.168.4.1"), OverlayInApp.pickDefaultRoute(listOf(wifi.copy(active = true))))
+        assertEquals(Pair("", ""), OverlayInApp.pickDefaultRoute(listOf(tun)))
+        assertEquals(Pair("eth0", ""), OverlayInApp.pickDefaultRoute(listOf(tun,
+            OverlayInApp.NetFacts(active = false, vpn = false, internet = true, ifName = "eth0", gateway = ""))))
+        val eth = OverlayInApp.NetFacts(active = true, vpn = false, internet = true, ifName = "eth0", gateway = "10.0.0.1")
+        assertEquals(Pair("eth0", "10.0.0.1"), OverlayInApp.pickDefaultRoute(listOf(wifi, eth)))   // the active first
+    }
+
+    @Test fun relayedIsSaidInTheSource() {
+        val nsa = File("src/main/java/streaming/NativeStreamActivity.kt").readText()
+        assertTrue(nsa.contains("if (overlayConnAtStart == \"relayed\") {"))
+        assertTrue(nsa.contains("OverlayInApp.RELAYED_LINE"))
+        assertTrue(nsa.contains("overlayConnAtStart?.let { root.put(\"overlay_conn_start\", it) }"))
     }
 
     @Test fun theLibraryIsNotInTheJvmBuild() {

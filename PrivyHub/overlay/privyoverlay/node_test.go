@@ -167,6 +167,29 @@ func TestStartErrorTextWithheld(t *testing.T) {
 	}
 }
 
+// B297: the node's own overlay address only once it runs (the app declares it as its media endpoint).
+func TestOverlayAddressOnlyWhenRunning(t *testing.T) {
+	n, made := newFakeNode(t)
+	if got := n.OverlayAddress(); got != "" {
+		t.Fatalf("before start: %q", got)
+	}
+	if err := n.Start(t.TempDir(), "", "privyhub-app", "privyhub"); err != nil {
+		t.Fatal(err)
+	}
+	(*made)[0].set(nodeState{backend: stateNeedsLogin, authURL: "https://login.example/a/0123456789"})
+	if got := n.OverlayAddress(); got != "" {
+		t.Fatalf("before the sign-in: %q", got)
+	}
+	(*made)[0].set(running("direct"))
+	if got := n.OverlayAddress(); got != fakeSelf.String() {
+		t.Fatalf("running: %q", got)
+	}
+	_ = n.Stop()
+	if got := n.OverlayAddress(); got != "" {
+		t.Fatalf("after stop: %q", got)
+	}
+}
+
 // B293: a sign-in wanted but no link from the coordination server is a code, never an empty sign-in screen.
 func TestNoSignInCodeIsACode(t *testing.T) {
 	n, made := newFakeNode(t)

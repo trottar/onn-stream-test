@@ -47,6 +47,8 @@ TAG = struct.Struct("<4sBBHIHHqqqqq")            # 56 bytes
 CAPTURE_KNOWN = 0x1
 BOUND_BY_FORWARD = 0x2
 RTP_HZ = 90_000
+REUSE_AFTER_S = 10.0                              # B298: a number seen this long ago and seen again = a new numbering
+REUSE_GAP = 64                                    # ... or this far behind the newest
 REANCHOR_FRAMES = 600                             # look for the new run's start line for up to ~10 s
 _START_RE = re.compile(rb"start: ([0-9]{9,}\.[0-9]+)")
 _REPO = Path(__file__).resolve().parent.parent
@@ -104,6 +106,7 @@ class PressTiming:
         self._applied: deque[tuple[int, int]] = deque(maxlen=512)        # (seq, apply_us) in apply order
         self._reply: tuple[Any, Any] | None = None                        # (socket, client address)
         self._last_tagged: int | None = None
+        self._last_seq: int | None = None                                  # B298: the newest stamped sequence seen
         # the capture anchor
         self._last_ts: int | None = None
         self._last_ssrc: int | None = None
@@ -112,7 +115,7 @@ class PressTiming:
         self._anchor: tuple[float, int] | None = None                    # (start wall s, first ts of the run)
         self._anchor_start: float | None = last_start(self._video_log)   # the start line already there
         self.counters = {"stamped_packets": 0, "sequences": 0, "frames": 0, "frames_capture_known": 0,
-                         "tags_sent": 0, "tag_errors": 0, "runs": 0, "runs_anchored": 0}
+                         "tags_sent": 0, "tag_errors": 0, "runs": 0, "runs_anchored": 0, "renumbered": 0}
 
     # -- the controller bridge's thread ----------------------------------------------------
     def on_controller(self, flags: int, client_time_us: int, now_s: float, sock: Any, source: Any) -> int | None:
@@ -122,6 +125,18 @@ class PressTiming:
         with self._lock:
             self.counters["stamped_packets"] += 1
             self._reply = (sock, source)
+            # B298: the app numbers its presses from 1 in every stream, and this object lives as long as the hub. A
+            # number already seen, arriving after another, is a new numbering (a new stream, or the 15-bit counter
+            # wrapped): the old numbers are dropped, or a new stream's presses read as applied and are never logged.
+            # A late packet of the same stream (a few numbers back, within 10 s) is not.
+            old = self._seqs.get(seq)
+            if old is not None and seq != self._last_seq and (
+                    now_s * 1e6 - old["recv_us"] > REUSE_AFTER_S * 1e6 or ((self._last_seq or 0) - seq) & SEQ_MASK > REUSE_GAP):
+                self._seqs.clear()
+                self._applied.clear()
+                self._last_tagged = None
+                self.counters["renumbered"] += 1
+            self._last_seq = seq
             if seq not in self._seqs:
                 self._seqs[seq] = {"recv_us": int(now_s * 1e6), "apply_us": 0, "ev_us": int(client_time_us)}
                 self.counters["sequences"] += 1

@@ -158,6 +158,17 @@ type status struct {
 	Drops       uint64 `json:"drops"`
 }
 
+// OverlayAddress is the node's own overlay IPv4 once it is running, "" before (B297). The app declares it to the
+// hub as its media endpoint at the session's setup, so the hub sends the stream to this node and not to another
+// overlay client on the same device. Never logged or shown by the app.
+func (n *Node) OverlayAddress() string {
+	st, err := n.read()
+	if err != nil || st.backend != stateRunning || !st.selfIP.Is4() {
+		return ""
+	}
+	return st.selfIP.String()
+}
+
 // Status returns a small JSON object: up or not, the hub's node found or not, direct or relayed.
 func (n *Node) Status() string {
 	s := status{Conn: "none"}
