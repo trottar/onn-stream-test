@@ -57,6 +57,43 @@ object OverlayInApp {
 
     fun modeFromSystem(): Int = mode(prop(PROPERTY))
 
+    /**
+     * B303 (queue CN): the settings' "Use PrivyHub's own connection", beside the Hub host, stored with the app's
+     * settings (so a restart of the TV keeps it, where it clears the property); off by default.
+     */
+    const val PREF_OWN_CONNECTION = "overlay_own_connection"
+    const val SETTING_LABEL = "Use PrivyHub's own connection"
+    const val WHY_PROPERTY = "property"
+    const val WHY_SETTING = "setting"
+    const val WHY_OFF = "off"
+
+    /** B303: the mode used (0 off, 1, 2) and what decided it: [WHY_PROPERTY], [WHY_SETTING] or [WHY_OFF]. */
+    data class ModeChoice(val mode: Int, val why: String)
+
+    /**
+     * B303: the property, when set (anything but empty), still decides, exactly as [mode] reads it (for sittings:
+     * `2` to measure, `0` to force today's path). Not set: the setting on = value `1`'s behaviour; off = today (F's:
+     * the library never loaded).
+     */
+    fun decide(property: String?, settingOn: Boolean): ModeChoice {
+        if (!property?.trim().isNullOrEmpty()) return ModeChoice(mode(property), WHY_PROPERTY)
+        return if (settingOn) ModeChoice(1, WHY_SETTING) else ModeChoice(0, WHY_OFF)
+    }
+
+    fun settingOn(context: android.content.Context): Boolean =
+        context.getSharedPreferences(com.safeiot.privyhub.identity.PrivyHubIdentity.SETTINGS_PREFS, android.content.Context.MODE_PRIVATE)
+            .getBoolean(PREF_OWN_CONNECTION, false)
+
+    fun setSetting(context: android.content.Context, on: Boolean) {
+        context.getSharedPreferences(com.safeiot.privyhub.identity.PrivyHubIdentity.SETTINGS_PREFS, android.content.Context.MODE_PRIVATE)
+            .edit().putBoolean(PREF_OWN_CONNECTION, on).apply()
+    }
+
+    /** B303: [decide] on the property and the stored setting. */
+    fun decideFor(context: android.content.Context): ModeChoice = decide(prop(PROPERTY), settingOn(context))
+
+    fun enabledFor(context: android.content.Context): Boolean = decideFor(context).mode != 0
+
     private fun prop(name: String): String? =
         try {
             val get = Class.forName("android.os.SystemProperties").getMethod("get", String::class.java)
@@ -461,7 +498,7 @@ object OverlayGate {
                 return@Thread
             }
             val storedHost: String = resolved
-            val measure = OverlayInApp.modeFromSystem() == 2
+            val measure = OverlayInApp.decideFor(activity).mode == 2   // B303: the property, else the setting (1)
             val first = OverlayInApp.choose(storedHost, OverlayInApp.vpnUp(activity), measure) { OverlayInApp.lanProbe(it) }
             if (first.path != "overlay_in_app") {
                 Log.i(OverlayRuntime.TAG, "start path=${first.path} why=${first.why}")   // B297: every decision said

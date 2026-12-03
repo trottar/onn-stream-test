@@ -283,7 +283,9 @@ open class NativeStreamActivity :
         0L
 
     // B288: the overlay built into the app, only with debug.privyhub.overlay_in_app=1 (false = today)
-    private val overlayInApp: Boolean by lazy { OverlayInApp.enabledFromSystem() }
+    // B303: the property, when set, else the stored setting "Use PrivyHub's own connection"
+    private val overlayDecided: OverlayInApp.ModeChoice by lazy { OverlayInApp.decideFor(this) }
+    private val overlayInApp: Boolean by lazy { overlayDecided.mode != 0 }
     @Volatile
     private var overlayChoice: OverlayInApp.Choice? = null
     private var overlayChoosing = false
@@ -2625,6 +2627,7 @@ open class NativeStreamActivity :
         overlayChoice?.let { c ->
             root.put("path", c.path)
             root.put("path_why", c.why)
+            root.put("overlay_decided_by", overlayDecided.why)   // B303: "property" or "setting"
             if (c.path == "overlay_in_app") root.put("overlay_conn", OverlayRuntime.conn())
             overlayConnAtStart?.let { root.put("overlay_conn_start", it) }   // B299
         }
@@ -2641,6 +2644,8 @@ open class NativeStreamActivity :
             val ms = if (sessionStartedAtNs > 0L) (System.nanoTime() - sessionStartedAtNs) / 1_000_000L else 0L
             root.put("frame_pace", fp.report(framePaceRefreshHz, ms))
         }
+        // B301: every frame between received and shown, named, so the report adds up (FrameLedger)
+        decoder?.let { d -> root.put("frame_ledger", JSONObject(FrameLedger.terms(d.ledger()) as Map<*, *>)) }
         // B261: the value used (0 = off) and why ("default: tv", "default: handheld", "property"), as the guard's
         root.put("frame_pace_target", if (framePace != null) framePaceChoice.target ?: 0 else 0)
         root.put("frame_pace_why", framePaceChoice.why)

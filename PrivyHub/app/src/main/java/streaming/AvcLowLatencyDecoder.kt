@@ -166,6 +166,12 @@ class AvcLowLatencyDecoder(
     private val inputWaits = AtomicLong(0)
     private val queueOverflowDrops = AtomicLong(0)
     private val staleOutputDrops = AtomicLong(0)
+    // B301: the ledger's own counters (see FrameLedger)
+    private val queueRejected = AtomicLong(0)
+    private val inputTooBig = AtomicLong(0)
+    private val releaseFailed = AtomicLong(0)
+    @Volatile
+    private var pendingHeld = 0
     private val maxQueueDepth = AtomicInteger(0)
     private val latestFeedDelayMs = AtomicLong(0)
     private val maxFeedDelayMs = AtomicLong(0)
@@ -385,6 +391,7 @@ class AvcLowLatencyDecoder(
 
             if (!queue.offer(frame)) {
                 droppedFrames.incrementAndGet()
+                queueRejected.incrementAndGet()   // B301
                 return
             }
         }
@@ -401,6 +408,24 @@ class AvcLowLatencyDecoder(
     // heartbeat. -1 while nothing has been output yet.
     // B7: the rendered-frame count, cheap (the stall signal's frame id)
     fun renderedFrameCount(): Long = renderedFrames.get()
+
+    /** B301: every frame between received and shown, named (FrameLedger); the pacer's terms 0 with it off. */
+    fun ledger(): FrameLedger.Counts {
+        val fp = framePace
+        return FrameLedger.Counts(
+            received = queuedFrames.get() + queueRejected.get(),
+            queueOverflowDrops = queueOverflowDrops.get(),
+            queueRejected = queueRejected.get(),
+            inputTooBig = inputTooBig.get(),
+            waitingBeforeCodec = (queue.size + pendingHeld).toLong(),
+            inCodec = (codecInputs.get() - codecOutputs.get()).coerceAtLeast(0L),
+            staleOutputDrops = staleOutputDrops.get(),
+            pacerDropped = fp?.droppedTotal() ?: 0L,
+            pacerWaiting = fp?.waitingCount()?.toLong() ?: 0L,
+            releaseFailed = releaseFailed.get(),
+            rendered = renderedFrames.get()
+        )
+    }
 
     fun lastOutputAgeMs(): Long {
         val lastUs = lastOutputAtUs
@@ -640,6 +665,7 @@ class AvcLowLatencyDecoder(
                 }
 
                 val frame = pending
+                pendingHeld = if (frame != null) 1 else 0   // B301
 
                 if (frame != null) {
                     val inputIndex =
@@ -709,6 +735,7 @@ class AvcLowLatencyDecoder(
                         } else {
                             droppedFrames
                                 .incrementAndGet()
+                            inputTooBig.incrementAndGet()   // B301
 
                             codec.queueInputBuffer(
                                 inputIndex,
@@ -720,6 +747,7 @@ class AvcLowLatencyDecoder(
                         }
 
                         pending = null
+                        pendingHeld = 0   // B301
                     } else {
                         inputWaits.incrementAndGet()
                     }
@@ -1003,6 +1031,7 @@ class AvcLowLatencyDecoder(
                     onShownPts?.invoke(f.ptsUs, askNs)
                     renderedFrames.incrementAndGet()
                 } catch (_: Exception) {
+                    releaseFailed.incrementAndGet()   // B301: released by the pacer, not shown
                 }
             }
             paceNextSlotNs = grid.vsyncAtOrAfter(slot + p / 2)

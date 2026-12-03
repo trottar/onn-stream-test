@@ -356,7 +356,8 @@ class B288OverlayInAppTest {
     @Test fun absentIsTodayInTheSource() {
         val nsa = File("src/main/java/streaming/NativeStreamActivity.kt").readText()
         assertTrue(nsa.contains("if (overlayChoice == null && overlayInApp) {"))
-        assertTrue(nsa.contains("private val overlayInApp: Boolean by lazy { OverlayInApp.enabledFromSystem() }"))
+        // B303: the property, else the stored setting (off by default: today)
+        assertTrue(nsa.contains("private val overlayInApp: Boolean by lazy { overlayDecided.mode != 0 }"))
         // the report's keys only inside overlayChoice?.let (null unless the property is set)
         val i = nsa.indexOf("overlayChoice?.let { c ->")
         assertTrue(i > 0)

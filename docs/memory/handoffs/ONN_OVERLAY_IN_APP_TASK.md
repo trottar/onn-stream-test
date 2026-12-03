@@ -1,8 +1,88 @@
 ---
 memory_schema: 1
 as_of: 2026-12-03
-status: TASK HANDOFF — session A, on the user's go. Rewritten by session B (queue CM, B300) after B298 ran whole streams through the in-app node in the emulator; NOT RUN on the onn. The in-app node against the Tailscale app, on the onn on the house's Wi-Fi, both parts read by the sampler through the overlay; a 60-second stream through the in-app node first, and no part unless it passes. The earlier texts (B295, B290) are kept below the line. Design: handoffs/APP_OVERLAY_DESIGN.md §5
+status: TASK HANDOFF — session A, on the user's go. Rewritten by session B (queue CN, B304) after the third try (12-03): the first stream through the in-app node on the onn RAN (direct, no code, the start from the app node) and was stopped by a bar taken from the emulator; §4's bar is now the onn's own (B301). NOT RUN with this text. The in-app node against the Tailscale app, on the onn on the house's Wi-Fi; the 60-second check first, and no part unless it passes; at the close the user's choice kept by the app's stored setting. The earlier texts (B300, B295, B290) are kept below the line. Design: handoffs/APP_OVERLAY_DESIGN.md §5
 ---
+
+# ONN OVERLAY IN APP — the Tailscale app against the in-app node, one sitting on the onn (fourth try)
+
+Words to the user: **"the Tailscale app"** (never "the system overlay app"), **"a normal game"**, one plain step at
+a time, nothing about adb at the TV. **Every wait has a length said with it**; a step that runs past what was said
+gets a new length said before it runs on. Records still say "the overlay".
+
+## 0. What this rests on (session A reads it; the user hears none of it)
+- **12-03, the third try** (`evidence/ONN_OVERLAY_IN_APP_2026-12-03.md`): **the stream ran on the onn through the
+  in-app node** — 84 s, `path: overlay_in_app`, direct at start and end, no code, the launch and the stream's start
+  from the app node, pictures all the way (max gap 288 ms), 0 unrecoverable groups. **Stopped on the old bar** (frames
+  shown 87.6 % against 90 %, a bar taken from the emulator). **Under §4's bar below it passes.**
+- **The bar's source:** `evidence/B301_CHECK_BAR_AND_INAPP_STREAM_2026-12-03.md` — the onn's own F streams: frames shown
+  over received 79.7-90.8 % at 60 s (the pacer's catch-up drops, 124-664 a minute on every onn stream); the 90 % bar
+  would have failed 6 of 7. The report now carries `frame_ledger` (every frame between received and shown, `unaccounted`
+  last) and `overlay_decided_by` (`property` or `setting`).
+- **The emulator proof** (`evidence/B297_OVERLAY_STREAM_PROOF_2026-12-03.md`, sha256 `e53326ee…`) and CM's fixes stand.
+  **The stored setting (B303) shown in the emulator:** ticked in Settings, two restarts, no property, a 69-s stream
+  through the in-app node, the report `overlay_decided_by: setting`. **Not proven:** the setting on the onn; the onn
+  has run the in-app node for one 84-s stream. With the setting on, the menu's first load can run before the node is
+  up ("Companion unreachable" until Refresh): if the TV shows it, "Please press Refresh at the top of the screen.
+- **The codes:** as the third version's §0 table below (unchanged).
+
+## 1. Before anything
+- Queue CN committed; `git status --short` empty. Nobody playing. Only `privyhub-companion` and `privyhub-diag` active
+  (and the review timer); read the companion's lines, do not assume a count (twenty-two with the home trial).
+- The onn's in-app node is already signed in (12-03 00:51Z; its copy in the app's files, kept by `install -r`). No phone
+  step unless the TV shows a code; if it does, §4 of B295 below, word for word.
+- The onn: F, the house's Wi-Fi, the Tailscale app on, the Hub host the hub's one-label name, every `debug.privyhub.*`
+  empty (read, do not change).
+
+## 2. The Tailscale app on the TV — checked before every step that goes through it
+As the third version's §2 below, word for word.
+
+## 3. The way back (written first), the build, the install
+As the third version's §3 below, with: **the build from the tree with CN committed** (the ledger, the setting); the
+library `8c173f0e…` read first; its sha256 and size written before the install. Then `setprop
+debug.privyhub.overlay_in_app 2` — **the property decides for the sitting** (the setting stays off; the report says
+`overlay_decided_by: property`). The way back adds nothing: F has no setting, and `install -r -d` F keeps the app's
+settings file, where a stored `overlay_own_connection` is ignored by F.
+
+## 4. The first check: one 60-second stream through the in-app node, read on the hub — before any part
+- Nothing of the parts runs before it. To the user and on the hub as the third version's §4 below (the start, `node_read.py`
+  at 60 s, "Don't Save", the game ended).
+- **Read:** the raw client report: `path: overlay_in_app`, `path_why: measure`, `overlay_decided_by: property`,
+  `overlay_conn` / `overlay_conn_start`, no `overlay_fail`; the companion's log: the start **from the app node's own
+  overlay address** (compared in memory, never written); `decoder.max_output_gap_ms` and `shown_pace.max_gap_ms`;
+  **frames shown** = `decoder.rendered_frames` / `decoder.queued_frames`, and `frame_ledger.unaccounted`.
+- **Pass =** the path `overlay_in_app`, no code, the start from the app node, **no picture gap over 2 s**, and **frames
+  shown at or over the onn's own lowest tenth at the stream's length: 79.7 % at 60 s, 80.6 % at 84 s, 82.0 % at 120 s**
+  (a report between two lengths: the shorter's bar). Relayed is not a fail: say it, keep it in the pre-registration,
+  read it again a minute into part I. `frame_ledger.unaccounted` not 0: say it in the record; not a fail.
+- **Not passed:** the code (§0) or what is missing, said in one plain sentence to the user ("The test did not work; we
+  will stop here tonight, and I will put the TV back as it was — about five minutes."); no part; the way back; the
+  record's first line says so. A fail costs the user ten minutes and no more.
+
+## 5. The parts — only after §4 passed
+As the third version's §5 below (S and I, 7 minutes each, the order drawn and pre-registered, the rule, §2's check before
+each part, `node_read.py` a minute into part I, the hub's line with its words to the user first). Per part also:
+frames shown per minute, `frame_ledger`, and the decoder's queue overflows a minute (B301's record, B302: the in-app
+node's clumps are the thing to read).
+
+## 6. At the close — the user's choice kept by the stored setting
+- The user says where the onn stays (which Wi-Fi; the Tailscale app on or off; **which connection**). The onn's pin (F)
+  moves only at their word; otherwise the way back.
+- **Their choice is the in-app node:** the new build stays; the property is cleared (`setprop
+  debug.privyhub.overlay_in_app ""`, read back empty) and **the choice is kept by the app's own setting**, which a
+  restart of the TV does not clear: one hand step at the TV — PrivyHub → Settings → **"Use PrivyHub's own connection"**
+  (right under the Hub host) → tick → Save. Before sending the user in, count the presses to the box and to Save on the
+  hub's emulator or the onn's screen (the list is long); say them. Then one short stream: the report says
+  `overlay_decided_by: setting`, `path: overlay_in_app`. If the box will not stay ticked or the report says otherwise:
+  the property `1` for tonight, one KNOWN_ISSUES line, and the way back at the user's word.
+- **Their choice is the Tailscale app:** the way back (F), as the third version's §3.
+- The record: `evidence/ONN_OVERLAY_IN_APP_<date>.md`, ten lines first (§4's verdict on the onn's bar first, then the
+  pre-registration and its hash, the parts, the rule's verdict, any code, the setting's state at the close, the way
+  back). Nothing committed. No address, endpoint, node name, sign-in link, SSID, title or pad id.
+
+---
+
+## The third version (B300, run 12-03: the stream ran on the onn, stopped on the 90 % bar), kept as written
 
 # ONN OVERLAY IN APP — the Tailscale app against the in-app node, one sitting on the onn (third try)
 

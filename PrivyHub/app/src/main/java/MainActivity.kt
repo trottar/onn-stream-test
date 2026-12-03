@@ -978,7 +978,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     // B288: the overlay built into the app, only with debug.privyhub.overlay_in_app=1 (false = today)
-    private val overlayInApp: Boolean by lazy { com.safeiot.privyhub.streaming.OverlayInApp.enabledFromSystem() }
+    // B303: read at each use (the setting can change in the settings dialog): the property, else the setting
+    private val overlayInApp: Boolean get() = com.safeiot.privyhub.streaming.OverlayInApp.enabledFor(this)
     private var overlayGateRunning = false
 
     // B288: the menus' path, chosen at each resume while the property is set; the stream chooses again at its start
@@ -1212,6 +1213,17 @@ class MainActivity : AppCompatActivity() {
             )
         )
 
+        // B303: beside the Hub host, stored with the settings; off by default (the property, when set, still decides)
+        val ownConnectionCheckBox =
+            CheckBox(this).apply {
+                text = com.safeiot.privyhub.streaming.OverlayInApp.SETTING_LABEL
+                isChecked = com.safeiot.privyhub.streaming.OverlayInApp.settingOn(this@MainActivity)
+            }
+        container.addView(
+            ownConnectionCheckBox,
+            ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        )
+
         container.addView(
             TextView(this).apply {
                 text =
@@ -1372,6 +1384,9 @@ class MainActivity : AppCompatActivity() {
                     this,
                     hubHost
                 )
+
+                // B303
+                com.safeiot.privyhub.streaming.OverlayInApp.setSetting(this, ownConnectionCheckBox.isChecked)
 
                 // G6-HM3: the game screen choice (absent without a touchscreen: nothing saved)
                 handheldCheckBox?.let { saveHandheldGameScreen(it.isChecked) }
