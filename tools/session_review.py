@@ -181,6 +181,8 @@ def ex_heartbeat(r):
             "joined": r.get("players_joined"), "pads": len(r["pad_slots"]) if isinstance(r.get("pad_slots"), list) else None,
             "rendered": r.get("rendered_frames"), "elapsed": r.get("elapsed_ms"), "age": r.get("last_output_age_ms"),
             "au": r.get("audio_underruns"), "lost": r.get("lost_packets"), "fecrec": r.get("fec_recovered_packets"),
+            # B310: the decoder's late frames and overflows, cumulative (an older app: None)
+            "late": r.get("stale_output_drops"), "overflow": r.get("queue_overflow_drops"),
             # B238: the app's own device fields (absent from older builds and older hubs: None)
             "device_class": r.get("device_class"), "screen": r.get("screen"), "app_version": r.get("app_version"),
             "display_mode": r.get("display_mode"),   # B247
@@ -1834,6 +1836,34 @@ def report(paths, out=print, device="all"):
           "NOT PLAY STATISTICS: streams of 5 min or more before 2026-11-03 (pads not recorded), by week", out)
 
 
+def minute_late(h):
+    """B310: the late frames in one minute's heartbeats, summed pairwise (a decoder rebuild's reset skipped); None
+    when no heartbeat in it carries the count (an older app), so the cell stays empty, never a made-up 0."""
+    vals = [r.get("late") for _, r in h]
+    if not any(v is not None for v in vals):
+        return None
+    n = 0
+    for a, b in zip(vals, vals[1:]):
+        if a is not None and b is not None and b >= a:
+            n += b - a
+    return n
+
+
+def late_between(rows, a, b):
+    """B310: late frames between two times (seconds) from one session's heartbeat rows [(t, row)]: the last count
+    at or before b less the last at or before a (or the first in the span); None for an older app. A part's halves
+    are late_between(start, mid) and late_between(mid, end)."""
+    pts = [(t, r.get("late")) for t, r in rows if r.get("late") is not None]
+    if not pts:
+        return None
+    upto_a = [v for t, v in pts if t <= a]
+    upto_b = [v for t, v in pts if t <= b]
+    if not upto_b:
+        return None
+    start = upto_a[-1] if upto_a else pts[0][1]
+    return max(0, upto_b[-1] - start)
+
+
 def minutes(paths, a, b, out=print):
     hb = load_stream(paths, "native_stream_heartbeat.log", "received_at_utc", ex_heartbeat, a - 60)
     hs = load_stream(paths, "host_resource_samples.jsonl", "at_utc", ex_host, a - 60)
@@ -1841,8 +1871,8 @@ def minutes(paths, a, b, out=print):
     rec = load_stream(paths, "native_stream_recovery.log", "at_utc", ex_recovery, a - 60)
     gaps = load_stream(paths, "native_stream_ctrl_gaps.log", "start_utc", ex_gap, a - 60)
     sh = load_stream(paths, "adaptive_bitrate_shadow.jsonl", "at_utc", ex_shadow, a - 60)
-    out("| minute | onn fps | max out age ms | pads joined | pad updates | lost | onn thermal | rssi | hub fps min | hub load | hub C | silences | events |")
-    out("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+    out("| minute | onn fps | max out age ms | pads joined | pad updates | lost | late frames | onn thermal | rssi | hub fps min | hub load | hub C | silences | events |")
+    out("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     t = a - a % 60
     while t < b:
         h = window(hb, t, t + 59.999)
@@ -1865,10 +1895,12 @@ def minutes(paths, a, b, out=print):
             fps = rnd(dr / de, 1)
         upd = [r["upd"] for _, r in h if r.get("upd") is not None]
         lost = [r["lost"] for _, r in h if r.get("lost") is not None]
-        out("| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
+        late = minute_late(h)   # B310
+        out("| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
             iso(t)[11:16], fps, max([r["age"] for _, r in h if r.get("age") is not None], default=None),
             max([r["joined"] for _, r in h if r.get("joined") is not None], default=None),
             (upd[-1] - upd[0]) if len(upd) >= 2 else None, (lost[-1] - lost[0]) if len(lost) >= 2 else None,
+            "" if late is None else late,
             max([r["thermal"] for _, r in h if r.get("thermal") is not None], default=None),
             med([r["rssi"] for _, r in h]), min(f) if f else None, med([r["load1"] for _, r in s]),
             max([r["temp"] for _, r in s if r.get("temp") is not None], default=None),

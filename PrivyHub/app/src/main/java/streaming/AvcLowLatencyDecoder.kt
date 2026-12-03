@@ -157,7 +157,7 @@ class AvcLowLatencyDecoder(
 
     private val queue =
         ArrayBlockingQueue<EncodedFrame>(
-            INPUT_QUEUE_CAPACITY
+            InAppCost.inputQueue()   // B312: debug.privyhub.input_queue (absent = INPUT_QUEUE_CAPACITY, 4)
         )
 
     private val queuedFrames = AtomicLong(0)
@@ -637,6 +637,7 @@ class AvcLowLatencyDecoder(
     }
 
     private fun decoderLoop() {
+        InAppCost.applyPriority(InAppCost.feedPriority())   // B312 (absent = the default priority)
         val info =
             MediaCodec.BufferInfo()
 

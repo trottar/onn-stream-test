@@ -4010,6 +4010,9 @@ class GamesPlugin:
                 "stream_resyncs",
                 "fec_recovered_packets",
                 "fec_unrecoverable_groups",
+                # B310 (queue CO): the decoder's late frames and its queue's overflows, same rule
+                "stale_output_drops",
+                "queue_overflow_drops",
                 # D-BASE-P7: the audio counters, same rule — optional, so
                 # an older client records nothing for them. This list is
                 # the whitelist: a key the client sends but that is not

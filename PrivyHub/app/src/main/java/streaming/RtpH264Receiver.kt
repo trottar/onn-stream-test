@@ -582,6 +582,7 @@ class RtpH264Receiver(
     }
 
     private fun receiveLoop() {
+        InAppCost.applyPriority(InAppCost.recvPriority())   // B312 (absent = the default priority)
         val localSocket =
             DatagramSocket(
                 port

@@ -173,7 +173,8 @@ class RemoteUmbrella:
         if cls in (CLASS_LAN, CLASS_HOME) and self.lan_start is not None:      # B258 (B289: overlay-home too)
             row["lan_start_rung"] = self.lan_start_raw[:16]
         if home is not None:        # B289: the reading, no address in it
-            row["overlay_home"] = {k: home.get(k) for k in ("at_home", "why", "rtt_ms", "direct", "private", "upstream")}
+            row["overlay_home"] = {k: home.get(k) for k in ("at_home", "why", "rtt_ms", "direct", "private", "upstream",
+                                                            "same_public", "how")}   # B305: the two new
         with self._lock:
             self.rows += 1
         try:

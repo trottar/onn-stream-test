@@ -221,6 +221,19 @@ object OverlayInApp {
 
     /** A local name or address: private / link-local IPv4, a one-label name, or .local / .lan / .home.arpa / .internal. */
     /** B297: the loopback forms a caller can hold (the menu's dial host while the node is up). */
+    /** B309 (queue CO): the in-app path's words wherever the app shows its host. */
+    const val OWN_CONNECTION_WORDS = "PrivyHub's own connection"
+
+    /**
+     * B309: what the TV shows for the host it dials. A loopback host (the in-app node's forwarders) is never shown: the
+     * hub's name and [OWN_CONNECTION_WORDS] instead ("the hub" when no name is known). Any other host as it is.
+     */
+    fun shownHost(dialHost: String, hubName: String): String {
+        if (!isLoopbackHost(dialHost)) return dialHost
+        val name = hubName.trim().ifEmpty { "the hub" }
+        return "$name, through $OWN_CONNECTION_WORDS"
+    }
+
     fun isLoopbackHost(h: String): Boolean {
         val x = h.trim().lowercase().removePrefix("[").removeSuffix("]")
         return x == "localhost" || x == "::1" || (isIpv4(x) && x.startsWith("127."))
@@ -271,6 +284,7 @@ interface OverlayLibrary {
 
 /** gomobile's binding (`hub.privy.privyoverlay`), by reflection: the class, and so the native library, loads on first use only. */
 class ReflectiveOverlayLibrary : OverlayLibrary {
+    init { InAppCost.applyGoEnv() }   // B312: before the library loads (absent properties: nothing set)
     private val node: Any = Class.forName("hub.privy.privyoverlay.Privyoverlay").getMethod("newNode").invoke(null)!!
     private val cls = node.javaClass
 

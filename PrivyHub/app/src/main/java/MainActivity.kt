@@ -241,6 +241,10 @@ class MainActivity : AppCompatActivity() {
 
 
     companion object {
+        // B308: the settings window opens with the keyboard hidden (a field shows it when selected)
+        const val SETTINGS_SOFT_INPUT =
+            android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or
+                android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
 
         private const val TAG =
             "PrivyHub"
@@ -967,6 +971,15 @@ class MainActivity : AppCompatActivity() {
 
     // G3-S3: the host every call goes to — the "Hub host" while identity_v2
     // is on and one is set; else the stored companion host (today).
+    // B309: never a loopback address on the screen; the hub's name and "PrivyHub's own connection" instead
+    private fun shownHost(host: String): String =
+        com.safeiot.privyhub.streaming.OverlayInApp.shownHost(
+            host,
+            com.safeiot.privyhub.streaming.OverlayInApp.hubNameFromSystem(
+                PrivyHubIdentity.effectiveHost(this, getStoredCompanionHost())
+            )
+        )
+
     private fun getCompanionHost(): String {
 
         val host = PrivyHubIdentity.effectiveHost(
@@ -1067,6 +1080,23 @@ class MainActivity : AppCompatActivity() {
     private fun saveHandheldGameScreen(handheld: Boolean) {
         getSharedPreferences("privyhub_game_screen", MODE_PRIVATE).edit()
             .putString("mode", if (handheld) "handheld" else "tv").apply()
+    }
+
+    /**
+     * B308 (queue CO): the settings rows in a scroll view. The window gives its custom view the height left after the
+     * title, the message and the buttons, so a scroll view keeps Save / Cancel / Diagnostics on the screen however
+     * many rows (the onn at 1920x1080 and its density, the tablet); every row stays reachable by the D-pad (the scroll
+     * view follows the focus).
+     */
+    private fun settingsScroll(rows: View): android.widget.ScrollView {
+        val dm = resources.displayMetrics
+        (rows as? ViewGroup)?.let { SettingsLayout.chainFocus(it) }
+        return SettingsLayout.BoundedScrollView(this, SettingsLayout.maxRowsHeightPx(dm.heightPixels, dm.density)).apply {
+            isFillViewport = false
+            isFocusable = false                       // the rows take the focus, not the scroll view
+            descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+            addView(rows, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
     }
 
     private fun showCompanionSettings() {
@@ -1278,7 +1308,8 @@ class MainActivity : AppCompatActivity() {
                     "Set the companion host and game launch behavior."
                 )
                 .setView(
-                    container
+                    // B308 (queue CO): the rows scroll inside the window, so Save and Cancel stay on a TV's screen
+                    settingsScroll(container)
                 )
                 .setPositiveButton(
                     "Save",
@@ -1298,7 +1329,13 @@ class MainActivity : AppCompatActivity() {
         // B296: the clear line was shown at a first Save (this dialog only)
         var hubHostClearAsked = false
 
+        // B308: the keyboard only when a field is chosen, never by itself when the window opens
+        dialog.window?.setSoftInputMode(SETTINGS_SOFT_INPUT)
+
         dialog.setOnShowListener {
+
+            // B308: focus starts on the first row (no keyboard: the field shows it when selected)
+            input.requestFocus()
 
             dialog.getButton(
                 AlertDialog.BUTTON_POSITIVE
@@ -1531,7 +1568,7 @@ class MainActivity : AppCompatActivity() {
                     navigationStack.clear()
 
                     statusText.text =
-                        "Connected: $host"
+                        "Connected: ${shownHost(host)}"
 
                     renderCurrentPage()
                 }
@@ -2885,7 +2922,7 @@ class MainActivity : AppCompatActivity() {
                     )
 
                     statusText.text =
-                        "Connected: $host"
+                        "Connected: ${shownHost(host)}"
 
                     renderCurrentPage()
                 }
@@ -13477,7 +13514,7 @@ class MainActivity : AppCompatActivity() {
                         UNREACHABLE_STATUS_TEXT
                     ) {
                         statusText.text =
-                            "Connected: $host"
+                            "Connected: ${shownHost(host)}"
                     }
 
                     if (active) {

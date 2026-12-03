@@ -59,8 +59,11 @@ def line_adopted(preflight: dict[str, Any], adopted: list[str]) -> str:
     return f"adopted: {len(adopted)} lines; host check " + ("ok" if not bad else f"NOT ok ({'; '.join(bad)})")
 
 
-def line_apk(pin: str, installed: str | None, adb_up: bool) -> str:
+def line_apk(pin: str, installed: str | None, adb_up: bool, own: tuple[str, str] | None = None) -> str:
     short = pin[:8] + "…"
+    if own is not None and not adb_up:     # B306: the onn on its own connection: what the app reports, not a fail
+        state, how = own
+        return f"apk: pin {short}, the onn on its own connection: {state.lower()} ({how})"
     if not adb_up or installed is None:
         return f"apk: pin {short}, not read (adb off-LAN)"
     return f"apk: on the pin {short}" if installed == pin else f"apk: NOT on the pin (the pin {short})"
@@ -82,7 +85,9 @@ def line_routing(audit_tail: list[str]) -> str:
     return "routing: no token_issued in the audit log"
 
 
-def line_band(wifi_line: str | None) -> str:
+def line_band(wifi_line: str | None, own_connection: bool = False) -> str:
+    if not wifi_line and own_connection:   # B306
+        return "band: not read over adb (the onn on its own connection)"
     if not wifi_line:
         return "band: adb off-LAN"
     m = re.search(r"(?:^|, )Frequency: (\d+)", wifi_line)
@@ -146,7 +151,8 @@ def lines(trip_dir: Path = TRIP_DIR) -> list[str]:
 
     def apk() -> str:
         up = bool(pf.get("adb"))
-        return line_apk(e1.EXPECT_APK, e1.apk_hash() if up else None, up)
+        own = e1.apk_state(None, e1.onn_app_report()) if pf.get("onn_own_connection") else None   # B306
+        return line_apk(e1.EXPECT_APK, e1.apk_hash() if up else None, up, own)
 
     def overlay() -> str:
         return line_overlay(tlk.overlay_state(), tlk.online_peers())
@@ -155,7 +161,7 @@ def lines(trip_dir: Path = TRIP_DIR) -> list[str]:
         return line_routing(tail_lines(AUDIT))
 
     def band() -> str:
-        return line_band(wifi_line() if pf.get("adb") else None)
+        return line_band(wifi_line() if pf.get("adb") else None, bool(pf.get("onn_own_connection")))
 
     def keeper() -> str:
         p = trip_dir / "status.txt"

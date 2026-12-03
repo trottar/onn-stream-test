@@ -114,6 +114,8 @@ PKG = "com.safeiot.privyhub"
 # replaced F's b35e7179... (kept at ~/onn_overlay_work4/F_app-debug_248b88a4.apk); no debug.privyhub.* property set;
 # the app's stored setting "Use PrivyHub's own connection" on; the Tailscale app on the onn off
 EXPECT_APK = "cb1500bcfa8e51314ac75f0fa33b8ec09240c8dc0d5c1a8286b22f14b4b55bd8"
+# B306 (queue CO): the pin's build as the app names itself (its heartbeat's `app_version`): moves with EXPECT_APK
+EXPECT_APK_VERSION = "6b7a1d66"
 LIVE = "PRIVYHUB_ADAPTIVE_BITRATE_MODE=live"
 # E3-S6A (adopted 2026-10-07): the cached guide index through its own drop-in, epg-index.conf; the adopted environ
 # is exactly these two names, at every precondition and teardown
@@ -492,6 +494,87 @@ def stop_game() -> bool:
 def ps1_files_identical() -> bool:
     r = subprocess.run(["sha256sum", "-c", "--quiet", str(PS1_SHA)], cwd=PS1_DIR, capture_output=True, text=True)
     return r.returncode == 0
+
+
+# ---------------------------------------------------------------- B306: the onn on its own connection
+# With the Tailscale app off the hub cannot reach the onn's adb; what the app itself reports stands in for the reads
+# that need no adb: its build and its APK's own sha256 (heartbeat; an older app sends no hash), and the path of its
+# last stream (the raw client report). Nothing here dials the onn.
+HEARTBEAT_LOG = REPO / "logs" / "games" / "native_stream_heartbeat.log"
+HEARTBEAT_ARCHIVE = REPO / "logs" / "games" / "stream_log_archive" / "native_stream_heartbeat.log"   # .1, .2, …
+OWN_CONNECTION_WORDS = "the onn is on its own connection: not read over adb"
+APK_UNREAD = "UNREAD"
+
+
+def _tail_lines(path: Path, max_bytes: int = 400_000) -> list[str]:
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            size = f.tell()
+            f.seek(max(0, size - max_bytes))
+            return f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return []
+
+
+def onn_app_report(hb_path: Path | None = None, sess_dir: Path | None = None) -> dict:
+    """The onn's latest word about itself: {app_version, apk_sha256, at, path, decided_by} (None where unknown)."""
+    out = {"app_version": None, "apk_sha256": None, "at": None, "path": None, "decided_by": None}
+    # the live log, then its rotated copies (other devices' heartbeats can fill the live one: 12-03, the emulator's)
+    paths = [hb_path] if hb_path else [HEARTBEAT_LOG] + [HEARTBEAT_ARCHIVE.with_name(f"{HEARTBEAT_ARCHIVE.name}.{i}")
+                                                         for i in range(1, 4)]
+    for p in paths:
+        for line in reversed(_tail_lines(p, 40_000_000)):
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            if r.get("device_class") == "tv" and r.get("app_version"):
+                out.update(app_version=r["app_version"], apk_sha256=r.get("apk_sha256"), at=r.get("received_at_utc"))
+                break
+        if out["app_version"]:
+            break
+    d = Path(sess_dir or SESSDIR)
+    try:
+        names = sorted(n for n in os.listdir(d) if n.startswith("native_decoder_") and n.endswith(".json"))
+    except OSError:
+        names = []
+    for n in reversed(names[-400:]):
+        try:
+            rep = json.loads((d / n).read_text()).get("report") or {}
+        except (OSError, ValueError):
+            continue
+        if rep.get("device_class") == "tv":
+            out.update(path=rep.get("path"), decided_by=rep.get("overlay_decided_by"))
+            break
+    return out
+
+
+def own_connection(rep: dict) -> bool:
+    """The onn's last stream went through PrivyHub's own connection (the in-app node)."""
+    return rep.get("path") == "overlay_in_app"
+
+
+def apk_state(adb_hash: str | None, rep: dict) -> tuple[str, str]:
+    """(CONFIRMED | MISMATCH | UNREAD, how). adb first; else the app's own hash; else its build: the pin's build with
+    no hash (an older app) = UNREAD, not a fail; another build = MISMATCH."""
+    if adb_hash is not None:
+        return ("CONFIRMED" if adb_hash == EXPECT_APK else "MISMATCH"), "adb"
+    h = rep.get("apk_sha256")
+    if h:
+        return ("CONFIRMED" if h == EXPECT_APK else "MISMATCH"), "the app's own report (its APK hash)"
+    v = rep.get("app_version")
+    if v == EXPECT_APK_VERSION:
+        return APK_UNREAD, "not read over adb; the app reports the pin's build (an older app: no hash)"
+    if v:
+        return "MISMATCH", "not read over adb; the app reports another build"
+    return APK_UNREAD, "not read over adb; no report from the app"
+
+
+def apk_ok(state: str, how: str, adb_up: bool) -> bool:
+    """The pin holds: CONFIRMED; or, with adb closed, UNREAD only because an older app on the pin's build sends no
+    hash."""
+    return state == "CONFIRMED" or (not adb_up and state == APK_UNREAD and "the pin's build" in how)
 
 
 def apk_hash() -> str | None:
@@ -1111,7 +1194,12 @@ def preflight() -> dict:
          "drop_in_shown_pace": f"Environment={SHOWN_PACE}" in sh(["systemctl", "--user", "cat", UNIT]),
          "drop_in_press_timing": f"Environment={PRESS_TIMING}" in sh(["systemctl", "--user", "cat", UNIT]),
          "e3_dropin_absent": not DROPIN.exists(), "e4_constraint_absent": not E4_DROPIN.exists()}
-    d["ok"] = (d["manager"] == [] and d["environ"] == ADOPTED and d["adb"] and d["drop_in_live"] and d["drop_in_index"]
+    # B306: no onn over adb, but its last stream went through its own connection: said, not a fail
+    d["onn_own_connection"] = (not d["adb"]) and own_connection(onn_app_report())
+    if d["onn_own_connection"]:
+        d["onn"] = OWN_CONNECTION_WORDS
+    d["ok"] = (d["manager"] == [] and d["environ"] == ADOPTED and (d["adb"] or d["onn_own_connection"])
+               and d["drop_in_live"] and d["drop_in_index"]
                and d["drop_in_snes_core"] and d["drop_in_recovery"] and d["drop_in_snes_capture"] and d["drop_in_overlay"]
                and d["drop_in_identity"] and d["drop_in_audio_codec"] and d["drop_in_link_report"]
                and d["drop_in_link_recovery"] and d["drop_in_restart_fast"] and d["drop_in_restart_fast_unlock"]
@@ -1173,6 +1261,8 @@ def run_once(w: dict, run_no: int, out: Path, window: int, gap: int, e2: bool = 
     before_reports = set(os.listdir(SESSDIR))
     try:
         rec["preflight"] = pf = preflight()
+        if pf["ok"] and not pf["adb"]:     # B306: a run drives the app over adb: it still needs it
+            raise RuntimeError(f"preflight: {OWN_CONNECTION_WORDS}; a run needs the onn over adb")
         if not pf["ok"]:
             if pf["game_active"]:
                 stop_game()

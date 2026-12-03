@@ -105,7 +105,9 @@ IDENTITY_FIELDS = (
     "app_version",
     "device_class",
     "screen",
+    "apk_sha256",      # B306: the installed APK's own sha256 (64 hex); an older app sends none
 )
+_APK_RE = re.compile(r"^[0-9a-f]{64}$")
 _VERSION_RE = re.compile(r"^(?:[0-9a-f]{7,40}(?:\+dirty)?|unknown)$")
 _IDENTITY_VALUES = {"device_class": ("tv", "handheld"), "screen": ("tv", "handheld")}
 
@@ -128,6 +130,9 @@ def identity_values(get) -> dict[str, str]:
             continue
         if field == "app_version":
             if _VERSION_RE.match(value):
+                out[field] = value
+        elif field == "apk_sha256":
+            if _APK_RE.match(value):
                 out[field] = value
         elif value in _IDENTITY_VALUES[field]:
             out[field] = value
@@ -189,6 +194,10 @@ LOSS_FIELDS = (
     "stream_resyncs",
     "fec_recovered_packets",
     "fec_unrecoverable_groups",
+    # B310 (queue CO): the decoder's late frames (`stale_output_drops`, the review's "late frames") and its queue's
+    # overflows, cumulative; an older app sends neither (no key)
+    "stale_output_drops",
+    "queue_overflow_drops",
 )
 
 # One line is ~200 bytes before D-BASE-R5, ~370 after, and ~620 since

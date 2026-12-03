@@ -91,7 +91,9 @@ class Reading(unittest.TestCase):
         self.assertEqual((r["at_home"], r["why"]), (False, "relayed"))
 
     def test_roaming_or_far_peer(self):
-        for cur in (f"{PUBLIC}:41641", f"{OTHER_PRIVATE}:41641", f"[{ipaddress.ip_address(0x20010DB8 << 96 | 1)}]:41641"):
+        # B305: a private far end outside the upstream network, reached direct, is now near (beyond_upstream):
+        # see tests/b305_overlay_home_beyond; here only the far ends that are still not near
+        for cur in (f"{PUBLIC}:41641", f"[{ipaddress.ip_address(0x20010DB8 << 96 | 1)}]:41641"):
             r = reader(FakeClient(cur=cur)).read(CLIENT)
             self.assertEqual((r["at_home"], r["why"]), (False, "not_upstream"), cur)
             self.assertNoAddress(r)
@@ -114,7 +116,7 @@ class Reading(unittest.TestCase):
         self.assertEqual(none.read(CLIENT)["why"], "unread")
         boom = oh.OverlayHome(runner=lambda a: (_ for _ in ()).throw(RuntimeError("x")), which=FakeClient().which)
         self.assertEqual(boom.read(CLIENT), {"at_home": False, "why": "unread", "rtt_ms": None, "direct": None,
-                                             "private": None, "upstream": None})
+                                             "private": None, "upstream": None, "same_public": None, "how": None})
         self.assertFalse(reader(FakeClient()).at_home("not an address"))
 
     def test_cached_per_client(self):

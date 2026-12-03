@@ -22,6 +22,22 @@ remote session's control p50 in the table and far over a ping across one house n
 upstream network is the main test; the ping is the guard against a peer that only looks local.
 
 Nothing here logs an address, an endpoint or a name: a reading keeps only booleans, the rtt in ms and the why.
+
+**B305 (queue CO): the house one step beyond the Opal.** The hub sits behind the Opal; the house's network is the
+Opal's own upstream. On 12-03 the onn on the house's Wi-Fi read `direct` true, `private` **false**, `upstream` false:
+its far end, as the hub's overlay client sees it, was the house's public address (both reach out through the house's
+router), so B289's one test (a private far end inside the hub's upstream network) could never hold. The far end now
+counts as near (`near`, with `how`) when any of these holds, and the ping's bound holds as well:
+- `upstream`: private and inside the hub's upstream network (B289's, unchanged);
+- `same_public`: an IPv4 address that is one of the hub's own public endpoints (`Self.Addrs` in the same `tailscale
+  status --json`): the peer reaches out through the same router as the hub — the house, from behind the Opal;
+- `beyond_upstream`: private, outside the hub's upstream network, and the pong direct via it: a private address the
+  hub reaches without a relay is on a network the hub can route to (the house's, through the Opal); a phone far away
+  on its own private network is never reachable at its private address (its far end reads public, its own).
+What each guard catches: a phone far away reads its own public address (not the hub's) or a relay -> not near; a far
+peer that happens to share the hub's public address (a carrier's shared NAT) or reaches a private address over a
+tunnel -> the round trip over `RTT_BOUND_MS` (`slow`). How the house's network was known: inferred from the hub's own
+endpoints, not read from the Opal.
 """
 
 from __future__ import annotations
@@ -80,6 +96,16 @@ PRIVATE_NETWORKS = (
 )
 
 
+# the shared address range of RFC 6598 (the overlay's own), built from integers: never a router's public address
+_SHARED_RANGE = ipaddress.ip_network((0x64400000, 10))
+
+
+def _public4(ip: Any) -> bool:
+    """B305: an IPv4 address a router shows the world: not private, loopback, link-local, unspecified or the overlay's."""
+    return (ip is not None and ip.version == 4 and not _private(ip) and not ip.is_loopback and not ip.is_link_local
+            and not ip.is_unspecified and not ip.is_multicast and ip not in _SHARED_RANGE)
+
+
 def _private(ip: Any) -> bool:
     if ip is None:
         return False
@@ -114,11 +140,15 @@ class OverlayHome:
                     pass
         return nets
 
-    def _peer(self, ts: str, client: Any) -> dict[str, Any] | None:
+    def _peer(self, ts: str, client: Any, own_public: set | None = None) -> dict[str, Any] | None:
         rc, out = self._runner([ts, "status", "--json"])
         status = json.loads(out) if out.strip() else None
         if not isinstance(status, dict):
             return None
+        # B305: the hub's own public IPv4 endpoints, from the same read (none read = the test cannot hold)
+        me = status.get("Self") if isinstance(status.get("Self"), dict) else {}
+        if own_public is not None:
+            own_public.update(a for a in (_ip_of(x) for x in (me.get("Addrs") or [])) if _public4(a))
         for p in (status.get("Peer") or {}).values():
             if isinstance(p, dict) and any(_same(client, x) for x in (p.get("TailscaleIPs") or [])):
                 return p
@@ -141,13 +171,14 @@ class OverlayHome:
 
     def _read(self, client_ip: Any) -> dict[str, Any]:
         res: dict[str, Any] = {"at_home": False, "why": "unread", "rtt_ms": None, "direct": None,
-                               "private": None, "upstream": None}
+                               "private": None, "upstream": None, "same_public": None, "how": None}
+        own_public: set = set()
         try:
             client = ipaddress.ip_address(str(client_ip).split("%", 1)[0])
             ts = self._which("tailscale")
             if not ts:
                 return res
-            peer = self._peer(ts, client)
+            peer = self._peer(ts, client, own_public)
             if peer is None:
                 return res
             if not peer:
@@ -165,7 +196,14 @@ class OverlayHome:
             res["private"] = _private(far)
             nets = self._upstream_networks()
             res["upstream"] = bool(far is not None and any(far.version == n.version and far in n for n in nets))
-            if not res["private"] or not res["upstream"]:
+            res["same_public"] = bool(far is not None and far in own_public)
+            if res["private"] and res["upstream"]:
+                res["how"] = "upstream"
+            elif res["same_public"]:
+                res["how"] = "same_public"
+            elif res["private"]:
+                res["how"] = "beyond_upstream"      # held only if the pong below is direct via it and within the bound
+            else:
                 res["why"] = "not_upstream"
                 return res
             rc, pong = self._runner([ts, "ping", "--c", "1", "--timeout", "1s", str(client)])

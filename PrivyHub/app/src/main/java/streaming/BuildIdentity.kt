@@ -26,7 +26,11 @@ object BuildIdentity {
         "debug.privyhub.cheat_picker",
         "debug.privyhub.disc_change",
         "debug.privyhub.disc_safe",
+        "debug.privyhub.feed_priority",
         "debug.privyhub.frame_pace",
+        "debug.privyhub.inapp_gogc",
+        "debug.privyhub.inapp_gomaxprocs",
+        "debug.privyhub.input_queue",
         "debug.privyhub.link_notice",
         "debug.privyhub.link_report",
         "debug.privyhub.loss_guard",
@@ -42,6 +46,7 @@ object BuildIdentity {
         "debug.privyhub.pointer_hide",
         "debug.privyhub.press_timing",
         "debug.privyhub.ps2_patches",
+        "debug.privyhub.recv_priority",
         "debug.privyhub.restart_guard",
         "debug.privyhub.send_on_event",
         "debug.privyhub.shown_pace",
@@ -96,8 +101,43 @@ object BuildIdentity {
             LinkedHashMap()
         }
 
+    /**
+     * B306 (queue CO): the installed APK's own sha256, so the hub can check its pin without adb (the onn on its own
+     * connection). Hashed once, on the first caller's thread, from the app's own file; null until done or unreadable.
+     */
+    @Volatile
+    var apkSha256: String? = null
+        private set
+    @Volatile
+    private var apkHashStarted = false
+
+    fun hashApkInBackground(context: android.content.Context) {
+        if (apkHashStarted) return
+        apkHashStarted = true
+        val path = context.applicationInfo?.sourceDir ?: return
+        Thread({ apkSha256 = sha256OfFile(java.io.File(path)) }, "privyhub-apk-hash").apply { isDaemon = true; start() }
+    }
+
+    /** The file's sha256 as 64 lower-case hex digits; null if it cannot be read. */
+    fun sha256OfFile(f: java.io.File): String? =
+        try {
+            val md = java.security.MessageDigest.getInstance("SHA-256")
+            f.inputStream().use { ins ->
+                val buf = ByteArray(1 shl 16)
+                while (true) {
+                    val n = ins.read(buf)
+                    if (n < 0) break
+                    md.update(buf, 0, n)
+                }
+            }
+            md.digest().joinToString("") { "%02x".format(it) }
+        } catch (_: Throwable) {
+            null
+        }
+
     /** The heartbeat's identity fields, URL-encoded ("+dirty" travels as %2B); a field with no value is left out. */
-    fun heartbeatQuery(appVersion: String?, deviceClass: String?, screen: String?): String {
+    fun heartbeatQuery(appVersion: String?, deviceClass: String?, screen: String?,
+                       apkSha256: String? = null): String {
         val sb = StringBuilder()
         fun add(k: String, v: String?) {
             if (!v.isNullOrEmpty()) sb.append('&').append(k).append('=').append(URLEncoder.encode(v, "UTF-8"))
@@ -105,6 +145,7 @@ object BuildIdentity {
         add("app_version", appVersion)
         add("device_class", deviceClass)
         add("screen", screen)
+        add("apk_sha256", apkSha256)   // B306
         return sb.toString()
     }
 }

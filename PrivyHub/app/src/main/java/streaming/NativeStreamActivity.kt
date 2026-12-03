@@ -668,6 +668,8 @@ open class NativeStreamActivity :
         streamWifiLock?.release()
         // B11: when the activity last paused, for a self-restart's cause (null = today)
         restartGuard?.notePause()
+        // B307: away again: the next return arms the watch afresh
+        disarmResumeWatch()
         // B32: the pause for the rows; no input reaches a paused activity, so nothing stays held (null = today)
         surfaceHold?.let { it.onPause(); controllerSender?.neutralize() }
     }
@@ -683,6 +685,7 @@ open class NativeStreamActivity :
         )
         // B41: the prompt's tick (null = today)
         if (playerPrompt != null) uiHandler.removeCallbacks(promptTick)
+        disarmResumeWatch()   // B307
 
         // B32: a hold open at the end: today's stop path follows (null = today)
         surfaceHold?.let { h ->
@@ -867,6 +870,9 @@ open class NativeStreamActivity :
         stallMonitor?.let { m -> controllerSender?.stallTick = { now -> m.tick(now, stallInputs()) } }
         // B10: the loss guard's keyframe request on the controller socket (null = today)
         lossGuard?.let { g -> controllerSender?.keyframeTick = { g.tick() } }   // B29: the cap's own clock, then the request
+        // B307: the resume watch's one request after a return, beside the loss guard's (the guard's clock first)
+        controllerSender?.keyframeTick = lossGuard?.let { g -> { g.tick() ?: resumeKeyframe.getAndSet(null) } }
+            ?: { resumeKeyframe.getAndSet(null) }
 
         receiver =
             RtpH264Receiver(
@@ -915,10 +921,20 @@ open class NativeStreamActivity :
                     }
                 },
                 onAccessUnit = { accessUnit, presentationTimeUs ->
-                    decoder?.queueAccessUnit(
-                        data = accessUnit,
-                        presentationTimeUs = presentationTimeUs
-                    )
+                    if (surfaceHold == null) {
+                        decoder?.queueAccessUnit(
+                            data = accessUnit,
+                            presentationTimeUs = presentationTimeUs
+                        )
+                    } else {
+                        // B307: with the hold, the frames sent while the screen is away are kept (the lock keeps the
+                        // kept keyframe ahead of the live frames when the screen comes back)
+                        synchronized(heldDecoderLock) {
+                            val d = decoder
+                            if (d != null) d.queueAccessUnit(data = accessUnit, presentationTimeUs = presentationTimeUs)
+                            else awayKeyframe.onAccessUnit(accessUnit, presentationTimeUs)
+                        }
+                    }
                 },
                 onStreamDiscontinuity = { discontinuityAtNs ->
                     // C3.L2b: an SSRC change or a sequence resync opens a
@@ -2585,6 +2601,10 @@ open class NativeStreamActivity :
         restartGuard?.lastCause?.let { c -> root.put("restart_cause", JSONObject(c)) }
         // B32: the hold's counters (null = today: no key)
         surfaceHold?.let { h -> root.put("surface_hold", JSONObject(h.reportFields())) }
+        // B312: the in-app cost properties used (no key on tonight's build)
+        if (InAppCost.used.isNotEmpty()) root.put("inapp_cost", JSONObject(InAppCost.used as Map<*, *>))
+        // B307: the returns to a running stream and how each ended (no key before the first return)
+        if (resumeWatch.returns > 0L) root.put("resume_watch", JSONObject(resumeWatch.reportFields() as Map<*, *>))
 
         // B34: the slot map (null = today: no key)
         padSlots?.let { s ->
@@ -3177,6 +3197,10 @@ open class NativeStreamActivity :
                 "&last_output_age_ms=$lastOutputAgeMs" +
                 "&rendered_frames=${dec.renderedFrames}" +
                 "&queued_frames=${dec.queuedFrames}" +
+                // B310 (queue CO): the late frames (out of the codec too late to show) and the queue's overflows,
+                // cumulative like the loss counters, so any part's minutes or halves can be read from the heartbeats
+                "&stale_output_drops=${dec.staleOutputDrops}" +
+                "&queue_overflow_drops=${dec.queueOverflowDrops}" +
                 "&rx_packets=${rtp.packets}" +
                 "&elapsed_ms=$elapsedMs" +
                 // D-BASE-R5: the receiver's own cumulative loss counters,
@@ -3221,7 +3245,8 @@ open class NativeStreamActivity :
                 // B67: no joined count between a start and its response (the last game's map: B64's stale row)
                 promptClaimsQuery() + promptJoinedQuery(playerPrompt?.joinedForHeartbeat()) +
                 // B238: which build, which device, which screen (an old hub drops the keys)
-                BuildIdentity.heartbeatQuery(BuildIdentity.appVersion, identityDeviceClass, gameScreen) +
+                BuildIdentity.heartbeatQuery(BuildIdentity.appVersion, identityDeviceClass, gameScreen,
+                    BuildIdentity.apkSha256) +
                 // B247: the display's active mode now
                 displayModeLog.heartbeatQuery() +
                 // B243: the frames shown in this window (null = today: nothing)
@@ -4744,6 +4769,7 @@ open class NativeStreamActivity :
         controllerSender?.neutralize()
         synchronized(heldDecoderLock) {
             heldSurface = null
+            awayKeyframe.clear()   // B307: only what comes while away is kept
             val d = decoder
             decoder = null
             d?.let { h.onDecoderClosed(it.renderedFrameCount()); it.close() }
@@ -4766,14 +4792,84 @@ open class NativeStreamActivity :
         uiHandler.removeCallbacks(holdExpiry)
         // B39: the session continues, so the report cached at the loss is obsolete (the next loss or stop builds one)
         cachedSessionReport = null
-        synchronized(heldDecoderLock) { heldSurface = surface }
+        synchronized(heldDecoderLock) {
+            heldSurface = surface
+            // B307: the keyframe the hub sent while the screen was away, shown at once on the new surface
+            if (decoder == null) {
+                val s0 = awayKeyframe.sps; val p0 = awayKeyframe.pps
+                val kept = awayKeyframe.take()
+                if (kept != null && s0 != null && p0 != null) {
+                    buildHeldDecoder(s0, p0)
+                    decoderFromKept = decoder != null
+                    decoder?.let { d ->
+                        // stamped now: the decoder drops output older than its stale bound by the receive stamp
+                        val nowUs = System.nanoTime() / 1000L
+                        kept.forEachIndexed { i, (au, _) -> d.queueAccessUnit(data = au, presentationTimeUs = nowUs + i) }
+                        resumeWatch.keptShown++
+                        Log.i(OverlayRuntime.TAG, "resume watch: the keyframe kept while away shown (${kept.size} frames)")
+                    }
+                }
+            }
+        }
+        // B307: the picture must come back by itself within the watch's bound, or the stream ends the clean way
+        armResumeWatch()
         return true
+    }
+
+    // B307 (queue CO): Home and back never leaves a frozen picture (ResumeWatch.kt).
+    private val resumeWatch = ResumeWatch()
+    private val awayKeyframe = AwayKeyframe()   // guarded by heldDecoderLock
+    private var decoderFromKept = false         // guarded by heldDecoderLock
+    private val resumeRebase = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val resumeKeyframe = java.util.concurrent.atomic.AtomicReference<ByteArray?>(null)
+    private var resumeKeyframeSeq = 0
+
+    private fun armResumeWatch() {
+        uiHandler.removeCallbacks(resumeWatchTick)
+        resumeWatch.onReturn(System.nanoTime() / 1_000_000L, decoder?.renderedFrameCount() ?: 0L)
+        uiHandler.postDelayed(resumeWatchTick, ResumeWatch.TICK_MS)
+    }
+
+    private fun disarmResumeWatch() {
+        resumeWatch.disarm()
+        uiHandler.removeCallbacks(resumeWatchTick)
+    }
+
+    private val resumeWatchTick: Runnable by lazy {
+        Runnable {
+            if (!sessionStarted || stopping || isFinishing) { resumeWatch.disarm(); return@Runnable }
+            if (resumeRebase.getAndSet(false)) resumeWatch.rebase(0L)   // a fresh decoder counts from zero
+            when (resumeWatch.tick(System.nanoTime() / 1_000_000L, decoder?.renderedFrameCount() ?: 0L)) {
+                ResumeWatch.Action.NONE -> uiHandler.postDelayed(resumeWatchTick, ResumeWatch.TICK_MS)
+                ResumeWatch.Action.ASK_KEYFRAME -> {
+                    resumeKeyframe.set(KeyframeRequestPacket.encode(resumeKeyframeSeq++, 0L, 0L))
+
+                    Log.i(OverlayRuntime.TAG, "resume watch: no picture yet, keyframe asked")
+                    uiHandler.postDelayed(resumeWatchTick, ResumeWatch.TICK_MS)
+                }
+                ResumeWatch.Action.PICKED_UP ->
+                    Log.i(OverlayRuntime.TAG, "resume watch: picked up after ${resumeWatch.lastPickMs} ms")
+                ResumeWatch.Action.END -> {
+                    Log.w(OverlayRuntime.TAG, "resume watch: no picture in ${resumeWatch.boundMs} ms, code=${ResumeWatch.CODE}")
+                    statusView.text = "The picture did not come back. Code: ${ResumeWatch.CODE}"
+                    capturePausedFrameAndFinish()
+                }
+            }
+        }
     }
 
     /** B32: the receiver's parameter sets, with the hold: a decoder only on a live surface. */
     private fun buildHeldDecoder(sps: ByteArray, pps: ByteArray) {
         synchronized(heldDecoderLock) {
-            if (decoder != null) return
+            decoder?.let { d ->
+                // B307: after a return, a decoder that has not picked up gives way to the hub's next parameter sets
+                // (its restart's keyframe follows them; 12-03: one showed 3-4 frames and no more while frames kept
+                // arriving at 60 a second); any other decoder stays, as before
+                if (!resumeWatch.armed || d.renderedFrameCount() >= resumeWatch.pickFrames) return
+                decoder = null; decoderFromKept = false; d.close()
+                resumeRebase.set(true)
+            }
+            awayKeyframe.onParameterSets(sps, pps)   // B307: kept for a return before the next ones
             val target = heldSurface ?: return
             try {
                 decoder =
@@ -4978,7 +5074,10 @@ open class NativeStreamActivity :
     // B238: the game screen in use ("tv" here; the handheld screen overrides it), and the device's class from its
     // features (leanback = "tv", a touchscreen without it = "handheld", else none). Reports and heartbeats only.
     protected open val gameScreen: String get() = BuildIdentity.TV
-    private val identityDeviceClass: String? by lazy { BuildIdentity.deviceClassOf(packageManager) }
+    private val identityDeviceClass: String? by lazy {
+        BuildIdentity.hashApkInBackground(this)   // B306: the APK's own hash, once, for the heartbeat
+        BuildIdentity.deviceClassOf(packageManager)
+    }
     // G6-SCREEN1 (H10, H11): each default is the code it replaced or nothing, as H1-H7.
     /** H10: the launched game's catalog `system` from the start reply (the session's thread). */
     protected open fun onGameSystem(system: String?) {}
