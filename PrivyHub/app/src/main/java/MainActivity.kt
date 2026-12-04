@@ -15795,10 +15795,53 @@ private fun requestGameStateAction(
     }
 
 
+    // G6-PHONE2: on the handheld screen, the bar stacks when its row (B73's plan included) does not fit the width.
+    // Without the handheld choice (the TV: no touchscreen) it returns false at once and B73's code below is today's.
+    private var handheldPausedStack: com.safeiot.privyhub.streaming.HandheldPausedStack? = null
+
+    private fun applyHandheldPausedStack(
+        fourButtons: Boolean
+    ): Boolean {
+        if (!useHandheldGameScreen()) {
+            handheldPausedStack?.restore()
+            return false
+        }
+        val density = resources.displayMetrics.density
+        val widthDp = (resources.displayMetrics.widthPixels / density).toInt()
+        val root = findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
+        val sideDp = ((root.paddingLeft + root.paddingRight) / density).toInt()
+        val plan = PausedBar.plan(pausedBarFitOn, fourButtons, widthDp)
+        if (!PausedBar.stacks(handheld = true, plan = plan, screenWidthDp = widthDp, sidePaddingDp = sideDp)) {
+            handheldPausedStack?.restore()
+            return false
+        }
+        if (pausedBarApplied) {
+            restorePausedBar()
+        }
+        val stack = PausedBar.stack(fourButtons, widthDp, sideDp)
+        val s = handheldPausedStack
+            ?: com.safeiot.privyhub.streaming.HandheldPausedStack(
+                bar = nowPlayingBar as android.widget.LinearLayout,
+                title = nowPlayingTitle.parent as View,
+                status = nowPlayingProgress,
+                preview = previewPlayerHost,
+                buttons = listOf(gameSaveButton, gameLoadButton, gameDiscButton, gameEndButton),
+                disc = gameDiscButton
+            ).also { handheldPausedStack = it }
+        s.apply(stack.previewWidthDp, stack.previewHeightDp, PausedBar.FIT_DISC_LABEL)
+        return true
+    }
+
+
     // B73: the first four-button plan captures the views' own values; anything else puts them back (only if changed)
     private fun applyPausedBarPlan(
         fourButtons: Boolean
     ) {
+
+        // G6-PHONE2: the handheld stack (false without the handheld choice, or when the row fits)
+        if (applyHandheldPausedStack(fourButtons)) {
+            return
+        }
 
         val buttons =
             listOf(gameSaveButton, gameLoadButton, gameDiscButton, gameEndButton)
@@ -15851,6 +15894,9 @@ private fun requestGameStateAction(
 
 
     private fun restorePausedBar() {
+
+        // G6-PHONE2: unstack first (nothing happens unless the handheld stack is on)
+        handheldPausedStack?.restore()
 
         if (!pausedBarApplied) {
             return

@@ -1,0 +1,404 @@
+diff --git a/PrivyHub/app/src/main/java/MainActivity.kt b/PrivyHub/app/src/main/java/MainActivity.kt
+index e2d2436e..bc00d82d 100644
+--- a/PrivyHub/app/src/main/java/MainActivity.kt
++++ b/PrivyHub/app/src/main/java/MainActivity.kt
+@@ -15795,11 +15795,54 @@ private fun requestGameStateAction(
+     }
+ 
+ 
++    // G6-PHONE2: on the handheld screen, the bar stacks when its row (B73's plan included) does not fit the width.
++    // Without the handheld choice (the TV: no touchscreen) it returns false at once and B73's code below is today's.
++    private var handheldPausedStack: com.safeiot.privyhub.streaming.HandheldPausedStack? = null
++
++    private fun applyHandheldPausedStack(
++        fourButtons: Boolean
++    ): Boolean {
++        if (!useHandheldGameScreen()) {
++            handheldPausedStack?.restore()
++            return false
++        }
++        val density = resources.displayMetrics.density
++        val widthDp = (resources.displayMetrics.widthPixels / density).toInt()
++        val root = findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
++        val sideDp = ((root.paddingLeft + root.paddingRight) / density).toInt()
++        val plan = PausedBar.plan(pausedBarFitOn, fourButtons, widthDp)
++        if (!PausedBar.stacks(handheld = true, plan = plan, screenWidthDp = widthDp, sidePaddingDp = sideDp)) {
++            handheldPausedStack?.restore()
++            return false
++        }
++        if (pausedBarApplied) {
++            restorePausedBar()
++        }
++        val stack = PausedBar.stack(fourButtons, widthDp, sideDp)
++        val s = handheldPausedStack
++            ?: com.safeiot.privyhub.streaming.HandheldPausedStack(
++                bar = nowPlayingBar as android.widget.LinearLayout,
++                title = nowPlayingTitle.parent as View,
++                status = nowPlayingProgress,
++                preview = previewPlayerHost,
++                buttons = listOf(gameSaveButton, gameLoadButton, gameDiscButton, gameEndButton),
++                disc = gameDiscButton
++            ).also { handheldPausedStack = it }
++        s.apply(stack.previewWidthDp, stack.previewHeightDp, PausedBar.FIT_DISC_LABEL)
++        return true
++    }
++
++
+     // B73: the first four-button plan captures the views' own values; anything else puts them back (only if changed)
+     private fun applyPausedBarPlan(
+         fourButtons: Boolean
+     ) {
+ 
++        // G6-PHONE2: the handheld stack (false without the handheld choice, or when the row fits)
++        if (applyHandheldPausedStack(fourButtons)) {
++            return
++        }
++
+         val buttons =
+             listOf(gameSaveButton, gameLoadButton, gameDiscButton, gameEndButton)
+ 
+@@ -15852,6 +15895,9 @@ private fun requestGameStateAction(
+ 
+     private fun restorePausedBar() {
+ 
++        // G6-PHONE2: unstack first (nothing happens unless the handheld stack is on)
++        handheldPausedStack?.restore()
++
+         if (!pausedBarApplied) {
+             return
+         }
+diff --git a/PrivyHub/app/src/main/java/streaming/PausedBar.kt b/PrivyHub/app/src/main/java/streaming/PausedBar.kt
+index 33b9b67a..b52bc235 100644
+--- a/PrivyHub/app/src/main/java/streaming/PausedBar.kt
++++ b/PrivyHub/app/src/main/java/streaming/PausedBar.kt
+@@ -77,6 +77,55 @@ object PausedBar {
+         return out
+     }
+ 
++    // ---- G6-PHONE2: the handheld screen's stacked bar ----
++
++    /** G6-PHONE2: the row fits when its last span ends inside the screen less the root's side padding (insets). */
++    fun rowFits(plan: Plan, screenWidthDp: Int, sidePaddingDp: Int): Boolean {
++        val width = screenWidthDp - sidePaddingDp
++        return layout(plan, width).last().right <= width
++    }
++
++    /** G6-PHONE2: stack only with the handheld choice, and only when the row (B73's plan included) does not fit. */
++    fun stacks(handheld: Boolean, plan: Plan, screenWidthDp: Int, sidePaddingDp: Int): Boolean =
++        handheld && !rowFits(plan, screenWidthDp, sidePaddingDp)
++
++    /**
++     * G6-PHONE2: the stacked preview is 4:3 and no taller than this. On the phone upright (853 dp), the stack's other
++     * rows take ≈ 204 dp (padding 12, title 38, status ≈ 90 at six lines, two 6-dp gaps, buttons 52). With 150 dp of
++     * preview, the system bars (≈ 64), the top bar (64) and the status line (26) leave ≈ 345 dp, three or more catalog
++     * cards, below it.
++     */
++    const val STACK_PREVIEW_MAX_HEIGHT_DP = 150
++    const val STACK_GAP_DP = 6
++
++    data class FSpan(val name: String, val left: Float, val right: Float)
++
++    data class Stack(val previewWidthDp: Int, val previewHeightDp: Int, val buttonWidthDp: Float, val spans: List<FSpan>)
++
++    /**
++     * G6-PHONE2: the stack's places, in dp from the screen's left edge, within the bar's own padding (24 / 20):
++     * the status text full width; the preview 4:3, centred, as wide as fits up to [STACK_PREVIEW_MAX_HEIGHT_DP];
++     * the buttons sharing the width equally, each after today's 8-dp margin (as LinearLayout weights place them).
++     */
++    fun stack(fourButtons: Boolean, screenWidthDp: Int, sidePaddingDp: Int): Stack {
++        val inner = screenWidthDp - sidePaddingDp - TODAY_PAD_START_DP - TODAY_PAD_END_DP
++        val pw = minOf(inner, STACK_PREVIEW_MAX_HEIGHT_DP * 4 / 3)
++        val ph = pw * 3 / 4
++        val names = if (fourButtons) listOf("SAVE", "LOAD", "DISC", "END") else listOf("SAVE", "LOAD", "END")
++        val bw = (inner - names.size * TODAY_MARGIN_DP).toFloat() / names.size
++        val x0 = sidePaddingDp / 2f + TODAY_PAD_START_DP
++        val out = mutableListOf<FSpan>()
++        out += FSpan("status", x0, x0 + inner)
++        out += FSpan("preview", x0 + (inner - pw) / 2f, x0 + (inner - pw) / 2f + pw)
++        var x = x0
++        for (n in names) {
++            x += TODAY_MARGIN_DP
++            out += FSpan(n, x, x + bw)
++            x += bw
++        }
++        return Stack(pw, ph, bw, out)
++    }
++
+     fun parse(value: String?): Boolean = value?.trim().let { it != "0" && it != "off" }
+ 
+     fun fromSystem(): Boolean =
+diff --git a/PrivyHub/app/src/main/java/streaming/HandheldPausedStack.kt b/PrivyHub/app/src/main/java/streaming/HandheldPausedStack.kt
+new file mode 100644
+index 00000000..3096b94c
+--- /dev/null
++++ b/PrivyHub/app/src/main/java/streaming/HandheldPausedStack.kt
+@@ -0,0 +1,133 @@
++package com.safeiot.privyhub.streaming
++
++import android.util.TypedValue
++import android.view.Gravity
++import android.view.View
++import android.view.ViewGroup
++import android.widget.LinearLayout
++import android.widget.TextView
++import androidx.core.widget.TextViewCompat
++
++/**
++ * G6-PHONE2: the menu's paused/resume bar stacked on the handheld screen when its row does not fit the width.
++ * The same views are rearranged, nothing duplicated:
++ *  - the title column, then the status text, full width;
++ *  - the preview (its RESUME PLAYING label inside it) 4:3, centred;
++ *  - SAVE · LOAD · (DISC) · END in one row sharing the width.
++ * Made only on the handheld screen (never on the TV). [restore] puts every view's own values and places back;
++ * B73's plan is restored before a stack and applies again after it.
++ */
++class HandheldPausedStack(
++    private val bar: LinearLayout,
++    private val title: View,
++    private val status: TextView,
++    private val preview: View,
++    private val buttons: List<TextView>,
++    private val disc: TextView,
++) {
++    private class SavedButton(
++        val index: Int,
++        val lp: LinearLayout.LayoutParams,
++        val textPx: Float,
++        val padStart: Int,
++        val padEnd: Int,
++        val minWidth: Int,
++        val minimumWidth: Int,
++        val maxLines: Int,
++    )
++
++    private var stacked = false
++    private var row: LinearLayout? = null
++    private var savedOrientation = 0
++    private var savedBarHeight = 0
++    private var savedTitle: LinearLayout.LayoutParams? = null
++    private var savedStatus: LinearLayout.LayoutParams? = null
++    private var savedPreview: LinearLayout.LayoutParams? = null
++    private var savedButtons: List<SavedButton> = emptyList()
++    private var savedDiscText: CharSequence? = null
++
++    private fun px(unit: Int, value: Float): Int =
++        TypedValue.applyDimension(unit, value, bar.resources.displayMetrics).toInt()
++
++    fun apply(previewWidthDp: Int, previewHeightDp: Int, discLabel: String) {
++        if (stacked) {
++            disc.text = discLabel
++            return
++        }
++        savedOrientation = bar.orientation
++        savedBarHeight = bar.layoutParams.height
++        savedTitle = LinearLayout.LayoutParams(title.layoutParams as LinearLayout.LayoutParams)
++        savedStatus = LinearLayout.LayoutParams(status.layoutParams as LinearLayout.LayoutParams)
++        savedPreview = LinearLayout.LayoutParams(preview.layoutParams as LinearLayout.LayoutParams)
++        savedButtons = buttons.map {
++            SavedButton(
++                bar.indexOfChild(it), LinearLayout.LayoutParams(it.layoutParams as LinearLayout.LayoutParams),
++                it.textSize, it.paddingStart, it.paddingEnd, it.minWidth, it.minimumWidth, it.maxLines
++            )
++        }
++        savedDiscText = disc.text
++
++        val dp = TypedValue.COMPLEX_UNIT_DIP
++        val gap = px(dp, PausedBar.STACK_GAP_DP.toFloat())
++        bar.orientation = LinearLayout.VERTICAL
++        bar.layoutParams = bar.layoutParams.apply { height = ViewGroup.LayoutParams.WRAP_CONTENT }
++        title.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
++        status.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
++        preview.layoutParams = LinearLayout.LayoutParams(
++            px(dp, previewWidthDp.toFloat()), px(dp, previewHeightDp.toFloat())
++        ).also {
++            it.gravity = Gravity.CENTER_HORIZONTAL
++            it.topMargin = gap
++        }
++
++        val r = LinearLayout(bar.context).apply { orientation = LinearLayout.HORIZONTAL }
++        val pad = px(dp, HandheldGeometry.TOP_BAR_BUTTON_PAD_DP.toFloat())
++        val minPx = px(TypedValue.COMPLEX_UNIT_SP, HandheldGeometry.TOP_BAR_MIN_TEXT_SP.toFloat())
++        buttons.forEachIndexed { i, b ->
++            val s = savedButtons[i]
++            bar.removeView(b)
++            r.addView(b, LinearLayout.LayoutParams(0, s.lp.height, 1f).also { it.marginStart = s.lp.marginStart })
++            b.minWidth = 0
++            b.minimumWidth = 0
++            b.setPaddingRelative(pad, b.paddingTop, pad, b.paddingBottom)
++            b.maxLines = 1
++            val maxPx = s.textPx.toInt()
++            if (maxPx > minPx) {
++                TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(b, minPx, maxPx, 1, TypedValue.COMPLEX_UNIT_PX)
++            }
++        }
++        disc.text = discLabel
++        bar.addView(r, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).also {
++            it.topMargin = gap
++        })
++        row = r
++        stacked = true
++    }
++
++    fun restore() {
++        if (!stacked) return
++        val r = row ?: return
++        bar.removeView(r)
++        // back to their places in index order (each saved index was taken with the earlier ones in place)
++        buttons.indices.sortedBy { savedButtons[it].index }.forEach { i ->
++            val b = buttons[i]
++            val s = savedButtons[i]
++            r.removeView(b)
++            TextViewCompat.setAutoSizeTextTypeWithDefaults(b, TextViewCompat.AUTO_SIZE_TEXT_TYPE_NONE)
++            b.setTextSize(TypedValue.COMPLEX_UNIT_PX, s.textPx)
++            b.minWidth = s.minWidth
++            b.minimumWidth = s.minimumWidth
++            b.setPaddingRelative(s.padStart, b.paddingTop, s.padEnd, b.paddingBottom)
++            b.maxLines = if (s.maxLines < 0) Int.MAX_VALUE else s.maxLines   // -1: none was set
++            bar.addView(b, s.index.coerceAtMost(bar.childCount), LinearLayout.LayoutParams(s.lp))
++        }
++        disc.text = savedDiscText
++        title.layoutParams = LinearLayout.LayoutParams(savedTitle!!)
++        status.layoutParams = LinearLayout.LayoutParams(savedStatus!!)
++        preview.layoutParams = LinearLayout.LayoutParams(savedPreview!!)
++        bar.layoutParams = bar.layoutParams.apply { height = savedBarHeight }
++        bar.orientation = savedOrientation
++        row = null
++        stacked = false
++    }
++}
+diff --git a/PrivyHub/app/src/test/java/streaming/G6Phone2Test.kt b/PrivyHub/app/src/test/java/streaming/G6Phone2Test.kt
+new file mode 100644
+index 00000000..e66bd677
+--- /dev/null
++++ b/PrivyHub/app/src/test/java/streaming/G6Phone2Test.kt
+@@ -0,0 +1,130 @@
++package com.safeiot.privyhub.streaming
++
++import java.awt.Font
++import java.awt.font.FontRenderContext
++import java.io.File
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++/**
++ * G6-PHONE2: the menu's paused/resume bar on the handheld screen stacks (status; the preview with RESUME PLAYING;
++ * SAVE · LOAD · (DISC) · END sharing the width) when its row does not fit. The phone upright 384 dp, the tablet 800 dp.
++ */
++class G6Phone2Test {
++
++    private val phone = 384
++    private val tablet = 800
++
++    private fun row(four: Boolean, w: Int) = PausedBar.layout(PausedBar.plan(true, four, w), w)
++
++    private fun show(tag: String, spans: List<PausedBar.Span>) =
++        println("G6-PHONE2 $tag: " + spans.joinToString(" ") { "${it.name} ${it.left}-${it.right}" })
++
++    private fun showStack(tag: String, s: PausedBar.Stack) =
++        println("G6-PHONE2 $tag: preview ${s.previewWidthDp}x${s.previewHeightDp}, button %.1f; ".format(s.buttonWidthDp) +
++            s.spans.joinToString(" ") { "${it.name} %.1f-%.1f".format(it.left, it.right) })
++
++    @Test fun thePhonesRowDoesNotFitAndTheStackIsChosen() {
++        for (four in listOf(false, true)) {
++            val spans = row(four, phone)
++            show("row ${if (four) 4 else 3} buttons at $phone dp (before)", spans)
++            assertTrue(spans.last().right > phone)
++            assertTrue(spans.first { it.name == "SAVE" }.left > phone)          // the buttons start off the screen
++            assertTrue(PausedBar.stacks(true, PausedBar.plan(true, four, phone), phone, 0))
++        }
++        // three buttons: status 24-304, preview 312-496, END ends at 840
++        assertEquals(840, row(false, phone).last().right)
++        assertEquals(312, row(false, phone).first { it.name == "preview" }.left)
++    }
++
++    @Test fun everyPartOfThePhonesStackIsOnScreen() {
++        for (four in listOf(false, true)) {
++            val s = PausedBar.stack(four, phone, 0)
++            showStack("stack ${if (four) 4 else 3} buttons at $phone dp (after)", s)
++            for (sp in s.spans) {
++                assertTrue("$sp", sp.left >= 0f && sp.right <= phone + 0.01f)
++            }
++            assertEquals(if (four) 6 else 5, s.spans.size)
++            // the preview 4:3, centred, no taller than the bound, no wider than the bar's inner width (340)
++            assertEquals(200, s.previewWidthDp)
++            assertEquals(150, s.previewHeightDp)
++            assertEquals(s.previewWidthDp * 3, s.previewHeightDp * 4)
++            val p = s.spans.first { it.name == "preview" }
++            assertEquals(phone / 2f, (p.left + p.right) / 2f, 2.01f)
++        }
++        // four buttons share 340 dp: (340 - 4 x 8) / 4 = 77 dp each; three: (340 - 24) / 3 = 105.3
++        assertEquals(77f, PausedBar.stack(true, phone, 0).buttonWidthDp, 0.01f)
++        assertEquals(105.33f, PausedBar.stack(false, phone, 0).buttonWidthDp, 0.01f)
++        // with side insets the stack narrows and stays inside
++        val s = PausedBar.stack(true, phone, 48)
++        assertTrue(s.spans.all { it.left >= 24f && it.right <= phone - 24 + 0.01f })
++    }
++
++    @Test fun theLabelsFitTheStackedButtons() {
++        // the widest Android-plausible bold face on the hub (DejaVu Sans Bold) at the buttons' own 13 sp,
++        // plus the compact 4-dp text padding each side: shrinking is not needed at 384 dp
++        val f = File("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf")
++        val base = if (f.isFile) Font.createFont(Font.TRUETYPE_FONT, f) else Font(Font.SANS_SERIF, Font.BOLD, 1)
++        val font = base.deriveFont(Font.BOLD, 13f)
++        val bw = PausedBar.stack(true, phone, 0).buttonWidthDp
++        for (label in listOf("SAVE", "LOAD", PausedBar.FIT_DISC_LABEL, "END")) {
++            val need = font.getStringBounds(label, FontRenderContext(null, true, true)).width + 2 * HandheldGeometry.TOP_BAR_BUTTON_PAD_DP
++            println("G6-PHONE2 label \"$label\" needs %.1f dp of %.1f".format(need, bw))
++            assertTrue("$label $need", need <= bw)
++        }
++        assertEquals("DISC", PausedBar.FIT_DISC_LABEL)
++    }
++
++    @Test fun theTabletIsWhateverTheModelSaysAndOnScreenEitherWay() {
++        // three buttons: END ends at 840 > 800, so the tablet had the fault too and stacks
++        val three = row(false, tablet)
++        show("row 3 buttons at $tablet dp (before)", three)
++        assertEquals(840, three.last().right)
++        assertTrue(PausedBar.stacks(true, PausedBar.plan(true, false, tablet), tablet, 0))
++        val s3 = PausedBar.stack(false, tablet, 0)
++        showStack("stack 3 buttons at $tablet dp (after)", s3)
++        assertTrue(s3.spans.all { it.left >= 0f && it.right <= tablet + 0.01f })
++        // four buttons: B73's plan fits (END ends at 728), the row stays
++        val four = row(true, tablet)
++        show("row 4 buttons at $tablet dp (B73's plan; stays)", four)
++        assertEquals(728, four.last().right)
++        assertFalse(PausedBar.stacks(true, PausedBar.plan(true, true, tablet), tablet, 0))
++        assertTrue(four.all { it.left >= 0 && it.right <= tablet })
++    }
++
++    @Test fun withoutTheHandheldChoiceTheBarIsTodaysAtEveryWidth() {
++        for (w in listOf(320, 384, 600, 800, 960, 1280, 1920)) {
++            for (four in listOf(false, true)) {
++                for (fit in listOf(false, true)) {
++                    assertFalse(PausedBar.stacks(false, PausedBar.plan(fit, four, w), w, 0))
++                }
++            }
++        }
++        // B73's plan unchanged: the onn's four buttons end at 880, three are today's
++        assertEquals(PausedBar.TODAY, PausedBar.plan(true, false, 960))
++        assertEquals(880, PausedBar.layout(PausedBar.plan(true, true, 960), 960).last().right)
++        assertEquals(PausedBar.TODAY.copy(fourButtons = true), PausedBar.plan(false, true, 960))
++    }
++
++    @Test fun theHooksAndResumePlaying() {
++        val main = File("src/main/java/MainActivity.kt").readText()
++        // the stack is tried only with the handheld choice; otherwise B73's code runs as today
++        assertTrue(main.contains("        if (!useHandheldGameScreen()) {\n            handheldPausedStack?.restore()\n            return false\n        }"))
++        assertTrue(main.contains("        if (applyHandheldPausedStack(fourButtons)) {\n            return\n        }"))
++        assertTrue(main.contains("        handheldPausedStack?.restore()\n\n        if (!pausedBarApplied) {"))
++        // RESUME PLAYING is a child of the preview host, which the stack moves whole (it moves only the buttons)
++        assertTrue(main.contains("previewPlayerHost.addView(\n            gameSessionPreviewLabel,"))
++        val st = File("src/main/java/streaming/HandheldPausedStack.kt").readText()
++        assertEquals(1, Regex("bar\\.removeView\\(b\\)").findAll(st).count())
++        assertFalse(st.contains("preview.parent") || st.contains("removeView(preview"))
++        // nothing duplicated: no new Button or TextView is made
++        assertFalse(Regex("\\b(Button|TextView|ImageView|FrameLayout)\\(").containsMatchIn(st))
++        // the TV's bar: the layout's now-playing row as before (116 dp, horizontal, 280 dp status, 184 x 104 preview)
++        val xml = File("src/main/res/layout/activity_main.xml").readText()
++        val bar = xml.substringAfter("android:id=\"@+id/now_playing_bar\"").substringBefore("<!-- Dynamic nested source page -->")
++        assertTrue(bar.contains("android:layout_height=\"116dp\"") && bar.contains("android:orientation=\"horizontal\""))
++        assertTrue(bar.contains("android:layout_width=\"280dp\"") && bar.contains("android:layout_width=\"184dp\""))
++    }
++}
