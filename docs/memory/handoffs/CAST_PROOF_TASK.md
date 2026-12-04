@@ -92,6 +92,28 @@ carries `cast_joined`, the log a `cast` row `move_joined`), and the manager's li
 - **Needs:** part one met. The flag on again (the same drop-in, one restart, nobody playing). The TV box gets the
   B332-B334 build (armeabi-v7a) over today's, today's kept for the way back. The phone and the tablet get the arm64
   build **through the user's tablet chat** (the file's name, its hub path and its hash's start, nothing else).
+- **The three builds (queue CV), each from the commit that holds B340** (after `45ef0baf`; none is built yet, and
+  B336 changed no app code, so B340 is the only app change since `ba84ee16`). The record names each by class, commit
+  and the start of its hash, read from the file itself:
+  1. **the TV box:** armeabi-v7a, built and installed by session A at part two's start (today's kept for the way back);
+  2. **the phone and the tablet:** one arm64-v8a build. **The user's other chat installs it** (the file's name, its hub
+     path and its hash's start sent to the tablet chat, nothing else);
+  3. **the emulator:** x86_64 test build, by session A, for the check just below.
+  A build from an older commit (`ba84ee16`'s `dbba2362…` on the emulator, CT's arm64) has no B340: an app started
+  while the hub could not be reached is never listed. Do not use one.
+- **Before the TV, on the emulator, once (queue CV, B340):** the flag on; the emulator's app (the x86_64 build above;
+  "Let other devices start games here" on) started while the hub is unreachable — its own network off, or started
+  before the hub's restart answers — so its status line reads "Companion unreachable". Then the hub reachable, and
+  one REFRESH on the emulator (or its connection coming back). **Met when** the test pairing's `cast-targets?class=`
+  (the class the emulator is) lists it **within five seconds** of the hub answering, with **no force-stop** and no
+  relaunch. Read it once a second; write the seconds. Not met: stop. Part two waits, and the user is not asked.
+- **At the TV, before the user is asked for anything (queue CV):** with PrivyHub open on the TV box's menu, the TV box
+  is read as **listed** the way the phone's Play on TV will list it. The hub writes no row for a poll or a target
+  list (`companion/cast.py` `poll` / `targets`), so the read is the test pairing's own `cast-targets?class=tv`, the
+  same list the phone's game page shows. Write the TV box's name from it, with no address or id. If it is not listed
+  within ten seconds, the user is **not sent** to try. Write what was read, take the flag out, and stop.
+  (For these two reads the test pairing "Proof script" is made again as in part one's step 3, and removed at part
+  two's end, `paired_devices.json` byte for byte the copy before.)
 - **The TV box's gate is only that a game starts and shows a picture.** No percent bar (12-04's sitting was stopped by
   a bar set inside the TV box's own noise and never reached its test). Then, the user's word after each:
   1. On the phone: a game's page → **Play on TV** → the TV says "Starting … — sent from <phone>" and plays it, the

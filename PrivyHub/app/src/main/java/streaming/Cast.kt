@@ -53,6 +53,72 @@ object Cast {
     /** The menu's listener runs only with the controls offered and the menu in front (no stream, the app resumed). */
     fun listenerRuns(offered: Boolean, menuInFront: Boolean): Boolean = offered && menuInFront
 
+    /** B340: three missed polls in a row = the hub is gone (a restart, the link down): the listener stops and the menu's
+     *  own status read (today's: one read and two retries 350 ms apart) finds out whether casts came back. */
+    const val POLL_FAILS = 3
+
+    /** What the activity does after a [MenuListener] event. */
+    enum class Act { NONE, START, STOP, READ_STATUS }
+
+    /**
+     * B340 (queue CV): the menu's listener, every start and stop in one place. Before, the listener started only from
+     * a games-status read, and the menu reads that only at a resume (350 ms after, two retries 350 ms apart) and after
+     * a game action: an app started while the hub could not be reached ("Companion unreachable") read it three times in
+     * about a second, never again, and was not listed until a force-stop. Now:
+     * - every status read says what it found ([onStatus] / [onUnreachable]); one that carries `cast` with the menu in
+     *   front starts the listener at once (its first poll posted now);
+     * - REFRESH and the app's own connection coming up ask for a status read ([onRefresh], [onConnectionUp]);
+     * - the menu in front = the activity resumed with no live TV or video playing in it ([onResume] / [onPause],
+     *   [onPlaying]); leaving it stops the listener, coming back starts it when the hub's last word was `cast`;
+     * - [POLL_FAILS] missed polls stop it and ask for one status read (a hub restarted with the flag on, or off);
+     * - it never runs twice: START only from stopped, STOP only from running.
+     * With the hub unreachable or without `cast` nothing runs and no call is added on a timer: the menu finds the hub
+     * again as today (a resume, an action), plus REFRESH and the connection coming up, each one read.
+     */
+    class MenuListener {
+        var resumed = false; private set
+        var playing = false; private set
+        var offered = false; private set
+        var running = false; private set
+        var starts = 0; private set
+        private var fails = 0
+
+        val menuInFront: Boolean get() = resumed && !playing
+
+        private fun settle(): Act {
+            val want = listenerRuns(offered, menuInFront)
+            return when {
+                want && !running -> { running = true; starts += 1; fails = 0; Act.START }
+                !want && running -> { running = false; Act.STOP }
+                else -> Act.NONE
+            }
+        }
+
+        fun onResume(): Act { resumed = true; return settle() }
+        fun onPause(): Act { resumed = false; return settle() }
+        fun onPlaying(now: Boolean): Act { playing = now; return settle() }
+
+        /** A games-status read answered: `cast` there (and this device paired) or not. */
+        fun onStatus(hubHasCast: Boolean, paired: Boolean): Act { offered = offered(hubHasCast, paired); return settle() }
+
+        /** The menu's status read gave up (today's "Companion unreachable"). */
+        fun onUnreachable(): Act { offered = false; return settle() }
+
+        fun onRefresh(): Act = if (menuInFront) Act.READ_STATUS else Act.NONE
+        fun onConnectionUp(): Act = if (menuInFront && !running) Act.READ_STATUS else Act.NONE
+
+        fun onPollOk(): Act { fails = 0; return Act.NONE }
+
+        fun onPollFailed(): Act {
+            if (!running) return Act.NONE
+            fails += 1
+            if (fails < POLL_FAILS) return Act.NONE
+            offered = false
+            settle()
+            return Act.READ_STATUS      // the STOP is implied: the activity removes its tick before the read
+        }
+    }
+
     private fun enc(v: String): String = URLEncoder.encode(v, "UTF-8")
 
     fun pollPath(deviceClass: String?, onMenu: Boolean, takes: Boolean): String =

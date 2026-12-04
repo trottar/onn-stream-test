@@ -649,6 +649,8 @@ class MainActivity : AppCompatActivity() {
 
         refreshButton.setOnClickListener {
 
+            castApply(castMenu.onRefresh())   // B340: REFRESH reads the hub's status too (the listener, if it has casts)
+
             if (isInTv()) {
 
                 refreshTvCatalog(
@@ -1005,6 +1007,7 @@ class MainActivity : AppCompatActivity() {
         com.safeiot.privyhub.streaming.OverlayGate.ensure(this, stored) { choice ->
             overlayGateRunning = false
             if (choice.path == "overlay_in_app") refreshCurrentGameLibraryView()
+            if (choice.path != "none") castApply(castMenu.onConnectionUp())   // B340: the connection is up
         }
     }
 
@@ -13600,7 +13603,6 @@ class MainActivity : AppCompatActivity() {
 
                 // B333: the hub's word on casts, from the read the banner already makes (no `cast`: nothing runs)
                 castReadOffer(json)
-                runOnUiThread { castKick() }
 
                 val active =
                     json.optBoolean(
@@ -13705,6 +13707,8 @@ class MainActivity : AppCompatActivity() {
 
                         statusText.text =
                             UNREACHABLE_STATUS_TEXT
+
+                        castApply(castMenu.onUnreachable())   // B340
                     }
                 }
             }
@@ -16665,6 +16669,8 @@ private fun requestGameStateAction(
                     playerView.player =
                         exoPlayer
 
+                    castApply(castMenu.onPlaying(true))   // B340: live TV or a video in front: off its menu
+
 
                     exoPlayer.setAudioAttributes(
                         audioAttributes,
@@ -16966,6 +16972,8 @@ private fun requestGameStateAction(
         playerView.player =
             null
 
+        castApply(castMenu.onPlaying(false))   // B340: back on its menu
+
 
         currentSourceId =
             null
@@ -17003,7 +17011,7 @@ private fun requestGameStateAction(
 
         super.onResume()
 
-        castMenuResumed = true   // B333: the listener runs again once the hub's status says casts (castKick)
+        castApply(castMenu.onResume())   // B340: the listener at once when the hub's last word was `cast`
 
         refreshOverlayPath()   // B288: nothing unless debug.privyhub.overlay_in_app=1
 
@@ -17035,7 +17043,8 @@ private fun requestGameStateAction(
     @Volatile
     private var castOffered = false
 
-    private var castMenuResumed = false
+    // B340: every start and stop of the menu's listener (Cast.MenuListener; touched on the main thread only)
+    private val castMenu = Cast.MenuListener()
 
     @Volatile
     private var castPollInFlight = false
@@ -17059,22 +17068,36 @@ private fun requestGameStateAction(
 
     private fun castReadOffer(json: JSONObject) {
         val c = json.optJSONObject("cast")
-        castOffered = Cast.offered(c != null, c?.optBoolean("paired", false) == true)
+        val paired = c?.optBoolean("paired", false) == true
+        castOffered = Cast.offered(c != null, paired)
+        runOnUiThread { castApply(castMenu.onStatus(c != null, paired)) }   // B340: every status read says
+    }
+
+    /** B340: what a [Cast.MenuListener] event asks for: the tick posted (once), removed, or the menu's status read. */
+    private fun castApply(act: Cast.Act) {
+        when (act) {
+            Cast.Act.START -> {
+                castHandler.removeCallbacks(castTick)
+                castHandler.post(castTick)
+            }
+            Cast.Act.STOP -> castHandler.removeCallbacks(castTick)
+            Cast.Act.READ_STATUS -> {
+                castHandler.removeCallbacks(castTick)
+                refreshGameSessionBanner()
+            }
+            Cast.Act.NONE -> Unit
+        }
     }
 
     /** The menu's listener: one poll a second while the menu is in front (a timed post, never a busy loop). */
     private val castTick = object : Runnable {
         override fun run() {
-            if (!Cast.listenerRuns(castOffered, castMenuResumed)) return
+            if (!castMenu.running) return
             castPollOnce()
             castHandler.postDelayed(this, Cast.POLL_MS)
         }
     }
 
-    private fun castKick() {
-        castHandler.removeCallbacks(castTick)
-        if (Cast.listenerRuns(castOffered, castMenuResumed)) castHandler.post(castTick)
-    }
 
     private fun castPollOnce() {
         if (castPollInFlight) return
@@ -17093,11 +17116,13 @@ private fun requestGameStateAction(
                 }
                 val notice = json.optJSONObject("notice")?.let { castNotice(it) }
                 runOnUiThread {
+                    castMenu.onPollOk()
                     if (pickup != null && pickup.request.isNotEmpty()) castOnPickup(pickup)
                     if (notice != null) castOnNotice(notice)
                 }
             } catch (_: Exception) {
-                // a missed poll is the next second's
+                // a missed poll is the next second's; B340: three in a row stop it and the menu reads the status once
+                runOnUiThread { castApply(castMenu.onPollFailed()) }
             } finally {
                 castPollInFlight = false
             }
@@ -17325,8 +17350,7 @@ private fun requestGameStateAction(
     }
 
     override fun onPause() {
-        castMenuResumed = false   // B333: the listener stops with the menu
-        castHandler.removeCallbacks(castTick)
+        castApply(castMenu.onPause())   // B333/B340: the listener stops with the menu
         super.onPause()
     }
 
