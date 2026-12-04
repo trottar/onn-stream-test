@@ -1853,6 +1853,29 @@ if os.environ.get("PRIVYHUB_SESSION_IDENTITY", "").strip():
 
     SESSION_IDENTITY = _session_gate_from_environ(os.environ, PROJECT_ROOT)
 
+# B332: who owns the game, Play on TV and Move (PRIVYHUB_CAST=1). Absent = today: nothing imported or called.
+_CAST = None
+if (os.environ.get("PRIVYHUB_CAST") or "").strip() == "1":
+    import cast as _CAST
+
+
+def _cast_set_caller(handler: Any) -> None:
+    """B332: the request's caller for the games plugin (a paired device's id and the name its user gave it)."""
+    decision = getattr(handler, "_session_decision", None)
+    if decision is None:
+        kind = "host-local" if str(handler.client_address[0]).startswith("127.") else "none"
+        _CAST.set_caller(_CAST.Caller(kind, kind))
+        return
+    name = ""
+    if decision.kind == "session" and SESSION_IDENTITY is not None and decision.client_id:
+        try:
+            device = SESSION_IDENTITY.devices.get(decision.client_id) or {}
+            name = str(device.get("display_name") or "")[:40]
+        except Exception:
+            name = ""
+    _CAST.set_caller(_CAST.Caller(str(decision.kind or "none"), str(decision.client_id or ""), name))
+
+
 # G4-W2: with PRIVYHUB_AUDIO_CODEC set, record each setup's declared audio codecs
 # (the gate's `_setup` wrapped from outside). Absent = today: nothing imported.
 if SESSION_IDENTITY is not None and (os.environ.get("PRIVYHUB_AUDIO_CODEC") or "").strip():
@@ -2082,6 +2105,8 @@ class PrivyHubRequestHandler(
         # G3-S1: identity and authorization, only under the flag.
         if SESSION_IDENTITY is not None and SESSION_IDENTITY.intercept(self, "GET", parsed):
             return
+        if globals().get("_CAST") is not None:   # B332
+            _cast_set_caller(self)
 
         if request_path == "/status":
             self._send_json(
@@ -2190,6 +2215,8 @@ class PrivyHubRequestHandler(
             # G3-S1: identity and authorization, only under the flag.
             if SESSION_IDENTITY is not None and SESSION_IDENTITY.intercept(self, "POST", parsed):
                 return
+            if globals().get("_CAST") is not None:   # B332
+                _cast_set_caller(self)
 
             if request_path == "/diagnostics/self-test":
                 try:

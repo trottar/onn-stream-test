@@ -7716,6 +7716,15 @@ class EmulatorManager:
             payload["state_file"] = str(path.relative_to(self.project_root)).replace("\\", "/")
             return payload
 
+    def ps2_await_ready(self) -> bool | None:
+        """B334: a PS2 launch paused by SIGSTOP (PINE not up yet): run it until PINE answers and its hotkey pause holds
+        (`_ps2.PINE_READY_S`). None = not a PS2 session, or already paused by its hotkey (nothing done)."""
+        with self.lock:
+            sess = self._ps2 if self._launch_kind == "pcsx2" else None
+            if sess is None or sess.paused_by != "sigstop":
+                return None
+            return sess.await_pine_pause()
+
     def _pcsx2_load_state(self, slot: int) -> dict[str, Any]:
         with self.lock:
             normalized = self._normalize_save_state_slot(slot)
@@ -7733,7 +7742,12 @@ class EmulatorManager:
             if sess.log_path is None:
                 sess.log_path = _ps2.pcsx2_log_path(self.project_root)
             try:
-                sess.ensure_pine_pause()
+                # B334 (PRIVYHUB_CAST=1): a PCSX2 still starting is waited for (a bound, then plain words); absent: today
+                if (os.environ.get("PRIVYHUB_CAST") or "").strip() == "1" and sess.paused_by == "sigstop":
+                    if not sess.await_pine_pause():
+                        raise EmulatorError(_ps2.NOT_READY)
+                else:
+                    sess.ensure_pine_pause()
                 # B52: hold the load until this launch's game has booted (PCSX2's `ELF Loading:` line); at the relaunch's
                 # paused start that means letting PCSX2 run to it, then pausing again
                 if not sess.elf_started():

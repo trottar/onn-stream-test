@@ -55,6 +55,10 @@ open class NativeStreamActivity :
         const val EXTRA_AFTER_CODE =
             "privyhub.after_code"
 
+        // B333: the menu set this only when the hub has casts (absent: no watch, today's stream)
+        const val EXTRA_CAST_WATCH =
+            "privyhub.cast_watch"
+
         fun pausedFrameFileName(
             gameTitle: String
         ): String {
@@ -686,8 +690,48 @@ open class NativeStreamActivity :
         surfaceHold?.let { it.onPause(); controllerSender?.neutralize() }
     }
 
+    // B333: "Moved to …" / "… started another game": a notice newer than this screen closes it with those words.
+    // One read every 2 s on its own thread while this screen is in front; only with EXTRA_CAST_WATCH (absent: none).
+    private val castWatchOn: Boolean by lazy { intent.getBooleanExtra(EXTRA_CAST_WATCH, false) }
+    private val castOpenedAt = android.os.SystemClock.elapsedRealtime()
+    @Volatile private var castWatchBusy = false
+    private val castWatchTick = object : Runnable {
+        override fun run() {
+            if (isFinishing) return
+            uiHandler.postDelayed(this, Cast.STREAM_WATCH_MS)
+            val host = intent.getStringExtra(EXTRA_COMPANION_HOST)?.trim().orEmpty()
+            if (host.isBlank() || castWatchBusy) return
+            castWatchBusy = true
+            thread(start = true, isDaemon = true, name = "PrivyHub-Cast-Watch") {
+                try {
+                    val n = JSONObject(httpPost("http://$host:$CONTROL_PORT" + Cast.STATUS_PATH, readTimeoutMs = 3_000))
+                        .optJSONObject("notice")
+                    if (n != null) {
+                        val notice = Cast.Notice(n.optString("kind"), n.optString("text"), n.optString("request"),
+                            n.optBoolean("resume", false), n.optDouble("age_s", 1e9))
+                        val openMs = android.os.SystemClock.elapsedRealtime() - castOpenedAt
+                        if (Cast.closesStream(notice) && Cast.noticeIsNew(notice, openMs)) {
+                            runOnUiThread {
+                                if (!isFinishing) {
+                                    android.widget.Toast.makeText(this@NativeStreamActivity, notice.text,
+                                        android.widget.Toast.LENGTH_LONG).show()
+                                    finish()
+                                }
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                    // the next read
+                } finally {
+                    castWatchBusy = false
+                }
+            }
+        }
+    }
+
     override fun onResume() {
         super.onResume()
+        if (castWatchOn) { uiHandler.removeCallbacks(castWatchTick); uiHandler.postDelayed(castWatchTick, Cast.STREAM_WATCH_MS) }   // B333
         if (sessionStarted) streamWifiLock?.acquire()
         // B326: the pad's motion unbuffered, only with debug.privyhub.pad_unbuffered=1 (false = today: nothing asked)
         if (padUnbuffered) padUnbufferedAsked = PadUnbuffered.apply(true, window.decorView, surfaceView)
@@ -698,6 +742,7 @@ open class NativeStreamActivity :
     private var padUnbufferedAsked = false
 
     override fun onDestroy() {
+        uiHandler.removeCallbacks(castWatchTick)   // B333 (never posted without the hub's casts)
         uiHandler.removeCallbacks(
             metricsTick
         )

@@ -525,6 +525,94 @@
     "MainActivity.kt"
    ],
    "note": "named by the hub (config/sources.json or its nodes), fetched with httpGet"
+  },
+  {
+   "path": "/plugins/games/cast-poll",
+   "method": "POST",
+   "params": [
+    "class",
+    "menu",
+    "takes"
+   ],
+   "source": "literal",
+   "files": [
+    "Cast.kt"
+   ],
+   "note": "B333: only with the hub's PRIVYHUB_CAST=1 (the app calls it only when the status carries cast)"
+  },
+  {
+   "path": "/plugins/games/cast-targets",
+   "method": "POST",
+   "params": [
+    "class"
+   ],
+   "source": "literal",
+   "files": [
+    "Cast.kt"
+   ],
+   "note": "B333: only with the hub's PRIVYHUB_CAST=1 (the app calls it only when the status carries cast)"
+  },
+  {
+   "path": "/plugins/games/cast-request",
+   "method": "POST",
+   "params": [
+    "id",
+    "target",
+    "take_over"
+   ],
+   "source": "literal",
+   "files": [
+    "Cast.kt"
+   ],
+   "note": "B333: only with the hub's PRIVYHUB_CAST=1 (the app calls it only when the status carries cast)"
+  },
+  {
+   "path": "/plugins/games/cast-answer",
+   "method": "POST",
+   "params": [
+    "request",
+    "answer",
+    "text"
+   ],
+   "source": "literal",
+   "files": [
+    "Cast.kt"
+   ],
+   "note": "B333: only with the hub's PRIVYHUB_CAST=1 (the app calls it only when the status carries cast)"
+  },
+  {
+   "path": "/plugins/games/cast-result",
+   "method": "POST",
+   "params": [
+    "request"
+   ],
+   "source": "literal",
+   "files": [
+    "Cast.kt"
+   ],
+   "note": "B333: only with the hub's PRIVYHUB_CAST=1 (the app calls it only when the status carries cast)"
+  },
+  {
+   "path": "/plugins/games/cast-move",
+   "method": "POST",
+   "params": [
+    "target"
+   ],
+   "source": "literal",
+   "files": [
+    "Cast.kt"
+   ],
+   "note": "B333: only with the hub's PRIVYHUB_CAST=1 (the app calls it only when the status carries cast)"
+  },
+  {
+   "path": "/plugins/games/cast-status",
+   "method": "POST",
+   "params": [],
+   "source": "literal",
+   "files": [
+    "Cast.kt"
+   ],
+   "note": "B333: only with the hub's PRIVYHUB_CAST=1 (the app calls it only when the status carries cast)"
   }
  ]
 }

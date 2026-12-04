@@ -111,6 +111,10 @@ SDL_AXES = frozenset(s + a for s in "+-" for a in ("LeftX", "LeftY", "RightX", "
 # B50: the two slots' cards on the hub, formatted by the companion when absent or all 0xFF (ps2_memcard)
 MEMCARDS = ("Mcd001.ps2", "Mcd002.ps2")
 PINE_LATE_S = 1.0
+# B334 (PRIVYHUB_CAST=1): a launch whose pause had to SIGSTOP PCSX2 before PINE was up: the start runs it until PINE
+# answers and its own pause hotkey holds, inside this bound (the 12-04 sitting: PINE answered ~13 s after the launch)
+PINE_READY_S = 20.0
+NOT_READY = "The game is still starting. Try again in a moment."
 
 # PCSX2's pad numbering: 1A = Pad1, 2A = Pad2, 1B-1D = Pad3-Pad5, 2B-2D = Pad6-Pad8
 MULTITAP_PORT1_PADS = (1, 3, 4, 5)
@@ -686,6 +690,30 @@ class Session:
         self.kill(self.pid, signal.SIGSTOP)
         self.paused_by = "sigstop"
         raise PS2Error("PCSX2 did not answer PINE, so the state message cannot be sent")
+
+    def await_pine_pause(self, bound: float = PINE_READY_S) -> bool:
+        """B334: a SIGSTOP-paused PCSX2 that is still starting: SIGCONT, then PINE's answer and the pause hotkey, polled
+        every 0.25 s inside `bound`. True = paused by its hotkey (a state message can be sent); False = SIGSTOP again.
+        Anything but a SIGSTOP pause: True at once, nothing sent."""
+        if self.paused_by != "sigstop":
+            return True
+        t0 = self.clock()
+        self.kill(self.pid, signal.SIGCONT)
+        self.paused_by = None
+        while True:
+            st = self.status()
+            if st == PINE_PAUSED or (st == PINE_RUNNING and self._hotkey() and self._await(PINE_PAUSED)):
+                self.paused_by = "hotkey"
+                self._pine_seen = True
+                self.log(f"PS2 pause: hotkey after the start's wait {self.clock() - t0:.1f}s")
+                return True
+            if self.clock() - t0 >= bound:
+                break
+            self.sleep(0.25)
+        self.kill(self.pid, signal.SIGSTOP)
+        self.paused_by = "sigstop"
+        self.log(f"PS2 pause: sigstop; PINE not ready in {bound:.0f}s")
+        return False
 
     def state_message(self, opcode: int, slot: int) -> int | None:
         """B51: MsgSaveState / MsgLoadState with the slot byte; the result byte or None."""

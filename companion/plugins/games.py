@@ -138,6 +138,11 @@ _stall_owner = None
 if (os.environ.get("PRIVYHUB_STALL_RESUME") or "").strip() and _stall_signal is not None:
     import stall_owner as _stall_owner
 
+# B332: who owns the game, Play on TV and Move, only with PRIVYHUB_CAST=1. Absent = today: nothing imported or called.
+_cast = None
+if (os.environ.get("PRIVYHUB_CAST") or "").strip() == "1":
+    import cast as _cast
+
 # LAN-R2: PRIVYHUB_LAN_LOSS_RULE=bidir -- the ladder's rule steps down when the link is bad in both directions (its
 # own uplink silences). The ladder's module global is set here, so adaptive_bitrate_live is untouched. Absent = today.
 _lan_bidir = None
@@ -353,6 +358,8 @@ class GamesPlugin:
         # output is fresh (link_drop_recovery), and the silence-gap log runs (also alone: PRIVYHUB_RECOVERY_GAP_LOG=1;
         # logs/games/native_stream_ctrl_gaps.log, beside the recovery log). Absent = neither.
         self._recovery.enable_controller_exit(trigger_v2)
+        # B332: the casts' broker, its rows in the recovery log (absent: none)
+        self._cast_broker = _cast.CastBroker(self._recovery._log) if _cast is not None else None
         # B20: the umbrella's read-back, beside each module's own config row
         # B21: the import-time apply's result (no second apply here); `reapply` [] = nothing new since
         if _link_recovery is not None:
@@ -3446,6 +3453,9 @@ class GamesPlugin:
                     offer = None
                 if offer:
                     payload["ps2_patches"] = offer
+            # B332: whether the live game is this device's (the app asks before Resume takes it; absent: today)
+            if _cast is not None and getattr(self, "_cast_broker", None) is not None:
+                payload["cast"] = self._cast_broker.status_field(_cast.current_caller())
             return payload
 
         # B80: remember a PS2 title's patch toggles (read at its next launch)
@@ -3487,6 +3497,9 @@ class GamesPlugin:
             # lost and the game was saved", and what a reader needs to tell
             # a recovering session from a playing one.
             payload["recovery"] = self._recovery.status()
+            # B332: the app shows Play on TV / Move only when this is here (absent: today's status)
+            if _cast is not None and getattr(self, "_cast_broker", None) is not None:
+                payload["cast"] = self._cast_broker.status_field(_cast.current_caller())
             return payload
 
 
@@ -3725,6 +3738,17 @@ class GamesPlugin:
             if taken is not None:
                 return taken
 
+        # B332: the casts' own calls (PRIVYHUB_CAST=1 only; absent: unknown actions, as today)
+        if (_cast is not None and getattr(self, "_cast_broker", None) is not None
+                and action in self.CAST_ACTIONS):
+            return self._cast_action(action, query)
+        # B332: only the device that owns the game starts or stops its stream (a move's device excepted)
+        if (_cast is not None and getattr(self, "_cast_broker", None) is not None
+                and action in ("native-stream-start", "native-stream-stop")):
+            guarded = self._cast_broker.stream_guard(_cast.current_caller(), action)
+            if guarded is not None:
+                return guarded
+
         # PRIVYHUB_A7_PATCH_11_A7_4_SOFTPATCH_MODS_ADB_FIX API
         if action == "mod-catalog":
             game_id = self._first(query, "id").strip()
@@ -3773,6 +3797,17 @@ class GamesPlugin:
             # cleanly first. The same title stays: its tile is Resume.
             live = self._live_session()
             requested_id = self._first(query, "id").strip()
+            # B332: the game belongs to the device playing it -- another device is asked first (absent: today)
+            cast_caller = None
+            if _cast is not None and getattr(self, "_cast_broker", None) is not None:
+                cast_caller = _cast.current_caller()
+                verdict, question = self._cast_broker.check_launch(
+                    cast_caller, requested_id, (live or {}).get("game_id"),
+                    self._first(query, "take_over") == "1", self._first(query, "cast").strip() or None)
+                if verdict == "ask":
+                    return question or {"ok": False}
+                if verdict == "move":
+                    self._cast_stop_stream()
             if live and requested_id and live.get("game_id") != requested_id:
                 self._end_live_session()
 
@@ -3817,9 +3852,19 @@ class GamesPlugin:
                         except Exception:
                             pass
                     raise RuntimeError(f"Unable to establish paused game session: {exc}") from exc
+                # B334 (PRIVYHUB_CAST=1): a PS2 game paused before PCSX2 could answer is waited for inside the start, so
+                # Continue's load finds it ready; absent: today
+                if _cast is not None and hasattr(self._emulator, "ps2_await_ready"):
+                    _t0 = time.monotonic()
+                    ready = self._emulator.ps2_await_ready()
+                    if ready is not None:
+                        payload["ps2_ready"] = ready
+                        self._recovery._log("ps2_start_wait", ready=ready, seconds=round(time.monotonic() - _t0, 1))
                 payload["paused"] = bool(paused.get("paused", False))
                 payload["game_session"] = paused
                 payload["native_stream"] = self._native_stream.status()
+                if cast_caller is not None:   # B332: this device owns it now
+                    self._cast_broker.on_launched(cast_caller, requested_id)
 
                 # A successful paused handoff is the point at which a game
                 # counts as played. Library-history failure must never tear
@@ -4433,6 +4478,11 @@ class GamesPlugin:
             # D-BASE-R3: the same gate serves startup and recovery; this is
             # where the host learns which one just happened.
             released = self._recovery.note_gameplay_released()
+            # B332: a move's second device has its picture up: it owns the game; the move's recovery save goes
+            cast_ready = None
+            if _cast is not None and getattr(self, "_cast_broker", None) is not None:
+                cast_ready = self._cast_broker.on_ready(_cast.current_caller(),
+                                                        self._emulator.discard_recovery_state)
             # C3-L4-L1: a session that starts starts at 7000 with no history.
             if not released.get("recovered", False):
                 self._adaptive_bitrate_session_ended()
@@ -4445,6 +4495,7 @@ class GamesPlugin:
                 "native_stream": stream_status,
                 "recovered": bool(released.get("recovered", False)),
                 "recovery": self._recovery.status(),
+                **({"cast_move": cast_ready} if cast_ready else {}),
             }
 
         # B54: a hold-to-join client's third pad: the same title relaunched with the multitap at once (no request =
@@ -4550,6 +4601,64 @@ class GamesPlugin:
             return self._h7_minigame_runner().stop()
 
         return self.handle_post(action, raw_query)
+
+    # B332 (PRIVYHUB_CAST=1 only) ------------------------------------------------------------------------------
+    CAST_ACTIONS = frozenset({"cast-poll", "cast-targets", "cast-request", "cast-answer", "cast-result",
+                              "cast-move", "cast-status"})
+
+    def _cast_action(self, action: str, query: dict[str, list[str]]) -> dict[str, Any]:
+        broker = self._cast_broker
+        caller = _cast.current_caller()
+        q = lambda key: self._first(query, key).strip()   # noqa: E731
+        if action == "cast-poll":
+            return broker.poll(caller, q("class"), q("menu") == "1", q("takes") == "1")
+        if action == "cast-targets":
+            return broker.targets(caller, q("class") or None)
+        if action == "cast-status":
+            return broker.notice(caller)
+        if action == "cast-answer":
+            return broker.answer(caller, q("request"), q("answer"), q("text"))
+        if action == "cast-result":
+            return broker.result(caller, q("request"))
+        if action == "cast-request":
+            game_id = q("id")
+            if not game_id:
+                raise ValueError("Missing game id")
+            game = self._find_game_by_id(game_id)
+            live = self._live_session()
+            return broker.request_cast(caller, q("target"), game_id, str(game.get("title") or "the game"),
+                                       q("take_over") == "1", (live or {}).get("game_id"),
+                                       self._end_live_session)
+        if action == "cast-move":
+            return broker.move(caller, q("target"), self._live_session(), self._cast_pause_keep_and_stop)
+        raise ValueError(f"Unknown cast action: {action}")
+
+    def _cast_stop_stream(self) -> dict[str, Any]:
+        """The stream leaves the first device; the game stays, paused (native-stream-stop's own steps)."""
+        self._recovery.session_ended()
+        self._adaptive_bitrate_session_ended()
+        status = self._emulator.status()
+        if status.get("active", False) and not status.get("paused", False):
+            status = self._emulator.pause()
+        try:
+            self._native_stream.stop()
+        except Exception:
+            pass
+        return status
+
+    def _cast_pause_keep_and_stop(self) -> dict[str, Any]:
+        """A move: paused, the hub's own recovery save (as a stall keeps one; never a user slot), the stream down."""
+        self._recovery.session_ended()
+        self._adaptive_bitrate_session_ended()
+        status = self._emulator.status()
+        if status.get("active", False) and not status.get("paused", False):
+            self._emulator.pause()
+        kept = self._emulator.save_recovery_state()
+        try:
+            self._native_stream.stop()
+        except Exception:
+            pass
+        return kept
 
     def handle_decoder_session_log(
         self,
@@ -5161,6 +5270,8 @@ class GamesPlugin:
                 return payload
 
             if action == "stop":
+                if _cast is not None and getattr(self, "_cast_broker", None) is not None:
+                    self._cast_broker.on_stopped()   # B332
                 self._recovery.session_ended()
                 self._adaptive_bitrate_session_ended()
                 payload = self._emulator.stop()

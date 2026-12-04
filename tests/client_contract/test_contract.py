@@ -33,7 +33,9 @@ import test_b82 as b82  # noqa: E402
 CALLS = json.loads((HERE / "calls.json").read_text())
 # the hub's adopted switches that add routes: the three systems and the movie player's retry log (B35, adopted;
 # without it /diagnostics/vod-client is not served at all)
-FLAGS = {**b82.FLAGS, "PRIVYHUB_VOD_LOG": "1"}
+FLAGS = {**b82.FLAGS, "PRIVYHUB_VOD_LOG": "1",
+         # B332: the casts' calls are served only with their flag (the app makes them only when the hub says so)
+         "PRIVYHUB_CAST": "1"}
 
 SERVER_CHILD = r'''
 import json, os, socket, subprocess, sys, threading, time, types, urllib.request, urllib.error
