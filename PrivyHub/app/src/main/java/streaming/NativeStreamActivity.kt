@@ -36,6 +36,9 @@ open class NativeStreamActivity :
     SurfaceHolder.Callback {
 
     companion object {
+        /** B330: the return's watch stays up until the picture has run this long with no gap of RESUME_GAP_MS. */
+        const val RESUME_RUN_MS = 5_000L
+        const val RESUME_GAP_MS = 1_000L
         const val EXTRA_COMPANION_HOST =
             "privyhub_companion_host"
 
@@ -297,6 +300,7 @@ open class NativeStreamActivity :
     // B297: the stream screen's bound on finding its path (the sign-in's own 5 minutes are the user's, not counted)
     private var gateGaveUp = false
     private var overlayConnAtStart: String? = null
+    private var netChangesAtStart = 0   // B329
     private val gateBound: Runnable = object : Runnable {
         override fun run() {
             if (!overlayChoosing || isFinishing || isDestroyed) return
@@ -378,6 +382,7 @@ open class NativeStreamActivity :
                 linkNotice?.let { tickLinkNotice(it) }
                 // B32: the re-attached decoder's first frame closes the held row (null = today)
                 surfaceHold?.stallAgeMs(System.nanoTime() / 1_000_000L, decoder?.renderedFrameCount() ?: 0L)
+                tickPlayWatch()   // B330
                 uiHandler.postDelayed(
                     this,
                     500
@@ -708,6 +713,7 @@ open class NativeStreamActivity :
         }
 
         stopSession()
+        if (overlayChoice?.path == "overlay_in_app") OverlayRuntime.holdPath(false)   // B329
 
         super.onDestroy()
     }
@@ -762,6 +768,10 @@ open class NativeStreamActivity :
                     (overlayConnAtStart?.let { " conn=$it" } ?: ""))
                 if (overlayConnAtStart == "relayed") {
                     android.widget.Toast.makeText(this, OverlayInApp.RELAYED_LINE, android.widget.Toast.LENGTH_LONG).show()
+                }
+                if (choice.path == "overlay_in_app") {   // B329: the path held awake, the changes counted from here
+                    netChangesAtStart = OverlayRuntime.netChangesTold
+                    OverlayRuntime.holdPath(true)
                 }
                 if (!isFinishing && !isDestroyed) startSession(surface)
             }
@@ -1465,8 +1475,10 @@ open class NativeStreamActivity :
     // B323: the software decoder only for a RESUME after two codes in a row (12-04 in the emulator: the default
     // decoder of a clean start stuck the same way twice; read once, at the first decoder)
     private val softwareDecoder: Boolean by lazy {
-        ResumeWatch.softwareFor(intent.getBooleanExtra(EXTRA_AFTER_CODE, false), ResumeWatch.codesInARow)
+        ResumeWatch.softwareFor(intent.getBooleanExtra(EXTRA_AFTER_CODE, false), ResumeWatch.codesInARow) ||
+            decoderProp   // B330: debug.privyhub.decoder=software (absent = today)
     }
+    private val decoderProp: Boolean by lazy { DecoderChoice.fromSystem() }
     private var cleanStartAskedMs = -1L
     private var cleanStartWaitedMs = 0L
     private var cleanStartAtBound = false
@@ -2709,7 +2721,8 @@ open class NativeStreamActivity :
         // B312: the in-app cost properties used (no key on tonight's build)
         if (InAppCost.used.isNotEmpty()) root.put("inapp_cost", JSONObject(InAppCost.used as Map<*, *>))
         // B307: the returns to a running stream and how each ended (no key before the first return)
-        if (resumeWatch.returns > 0L) root.put("resume_watch", JSONObject(resumeWatch.reportFields() as Map<*, *>))
+        if (resumeWatch.returns > 0L || resumeWatch.stuckInPlay > 0L) root.put("resume_watch", JSONObject(resumeWatch.reportFields() as Map<*, *>))
+        if (decoderProp) root.put("decoder_forced", "software")   // B330
         // B326: the pad's motion asked unbuffered (no key without the property)
         if (padUnbuffered) root.put("pad_unbuffered", padUnbufferedAsked)
         // B323: a start that waited for the old stream's end (no key when it went at once)
@@ -2760,6 +2773,13 @@ open class NativeStreamActivity :
             root.put("overlay_decided_by", overlayDecided.why)   // B303: "property" or "setting"
             if (c.path == "overlay_in_app") root.put("overlay_conn", OverlayRuntime.conn())
             overlayConnAtStart?.let { root.put("overlay_conn_start", it) }   // B299
+            if (c.path == "overlay_in_app") {   // B329: the network's changes told in this stream, the path's pings
+                root.put("overlay_net_changes", OverlayRuntime.netChangesTold - netChangesAtStart)
+                root.put("overlay_net_kinds", OverlayRuntime.netKindsLine())
+                root.put("overlay_path_held", OverlayRuntime.pathHeld)
+                root.put("overlay_path_pings", OverlayRuntime.statusNumber("path_pings"))
+                root.put("overlay_path_ping_fails", OverlayRuntime.statusNumber("path_ping_fails"))
+            }
         }
         // B292: the last in-app start's failure code, in the next report (null = none, or the property absent)
         if (overlayChoice != null) OverlayRuntime.takeLastFailure()?.let { root.put("overlay_fail", it) }
@@ -4934,7 +4954,9 @@ open class NativeStreamActivity :
     }
 
     // B307 (queue CO): Home and back never leaves a frozen picture (ResumeWatch.kt).
-    private val resumeWatch = ResumeWatch()
+    // B330: the watch stays up until the picture has run RUN_MS with no gap of GAP_MS
+    private val resumeWatch = ResumeWatch(runMs = RESUME_RUN_MS, gapMs = RESUME_GAP_MS)
+    private val playWatch = PlayWatch()
     private val awayKeyframe = AwayKeyframe()   // guarded by heldDecoderLock
     private var decoderFromKept = false         // guarded by heldDecoderLock
     private var decoderBuiltAtMs = -1L          // B319: when the held decoder was built; guarded by heldDecoderLock
@@ -4946,6 +4968,20 @@ open class NativeStreamActivity :
         uiHandler.removeCallbacks(resumeWatchTick)
         resumeWatch.onReturn(System.nanoTime() / 1_000_000L, decoder?.renderedFrameCount() ?: 0L)
         uiHandler.postDelayed(resumeWatchTick, ResumeWatch.TICK_MS)
+    }
+
+    /** B330: frames arriving and none shown in ordinary play: handed to the resume watch (as a stopped picture). */
+    private fun tickPlayWatch() {
+        val d = decoder
+        val now = System.nanoTime() / 1_000_000L
+        if (d == null || !sessionStarted || stopping || isFinishing) { playWatch.reset(); return }
+        if (playWatch.tick(now, d.queuedFrameCount(), d.renderedFrameCount(), resumeWatch.armed)) {
+            Log.w(OverlayRuntime.TAG, "play watch: frames arriving, none shown for ${playWatch.stuckMs} ms; watched as a return")
+            resumeWatch.onStuckInPlay(now, playWatch.stillSinceMs, d.renderedFrameCount())
+            playWatch.reset()
+            uiHandler.removeCallbacks(resumeWatchTick)
+            uiHandler.postDelayed(resumeWatchTick, ResumeWatch.TICK_MS)
+        }
     }
 
     private fun disarmResumeWatch() {
@@ -4968,6 +5004,14 @@ open class NativeStreamActivity :
                 ResumeWatch.Action.PICKED_UP -> {
                     ResumeWatch.codesInARow = 0   // B323: a picture
                     Log.i(OverlayRuntime.TAG, "resume watch: picked up after ${resumeWatch.lastPickMs} ms")
+                    uiHandler.postDelayed(resumeWatchTick, ResumeWatch.TICK_MS)   // B330: the run watched
+                }
+                ResumeWatch.Action.STOPPED -> {   // B330: the picture stopped inside the run: as no picture
+                    Log.w(OverlayRuntime.TAG, "resume watch: the picture stopped after it picked up; watched again")
+                    uiHandler.postDelayed(resumeWatchTick, ResumeWatch.TICK_MS)
+                }
+                ResumeWatch.Action.HELD -> {
+                    Log.i(OverlayRuntime.TAG, "resume watch: the picture held ${resumeWatch.runMs} ms")
                 }
                 ResumeWatch.Action.END -> {
                     Log.w(OverlayRuntime.TAG, "resume watch: no picture in ${resumeWatch.boundMs} ms, code=${ResumeWatch.CODE}")

@@ -35,6 +35,7 @@ object BuildIdentity {
         "debug.privyhub.link_report",
         "debug.privyhub.loss_guard",
         "debug.privyhub.mapping_picture",
+        "debug.privyhub.decoder",   // B330: the software decoder at every start (debug only)
         "debug.privyhub.n64_card_top",
         "debug.privyhub.opus_decode",
         "debug.privyhub.overlay_control_url",

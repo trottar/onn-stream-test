@@ -294,6 +294,11 @@ interface OverlayLibrary {
     fun forwardTcpOut(hubPort: Int, localPort: Int): Int
     fun forwardUdpOut(hubPort: Int, localPort: Int): Int
     fun stop()
+    /** B329: the network changed: the interfaces (JSON, "" = keep), the default route; the node looks again at once.
+     *  Returns how many changes have been told; -1 when the library has no such call (an older library). */
+    fun networkChanged(json: String, ifName: String, gateway: String): Int = -1
+    /** B329: while a stream is up, the node pings the hub at the overlay's own layer every [everyMs]. */
+    fun holdPath(on: Boolean, everyMs: Int): Boolean = false
 }
 
 /** gomobile's binding (`hub.privy.privyoverlay`), by reflection: the class, and so the native library, loads on first use only. */
@@ -341,6 +346,9 @@ class ReflectiveOverlayLibrary : OverlayLibrary {
     override fun forwardTcpOut(hubPort: Int, localPort: Int): Int = (call("forwardTCPOut", hubPort.toLong(), localPort.toLong()) as Long).toInt()
     override fun forwardUdpOut(hubPort: Int, localPort: Int): Int = (call("forwardUDPOut", hubPort.toLong(), localPort.toLong()) as Long).toInt()
     override fun stop() { call("stop") }
+    override fun networkChanged(json: String, ifName: String, gateway: String): Int =
+        (call("networkChanged", json, ifName, gateway) as Long).toInt()
+    override fun holdPath(on: Boolean, everyMs: Int): Boolean = call("holdPath", on, everyMs.toLong()) as Boolean
 
     companion object {
         /** True when the library is in this APK; the class is looked up without being initialised (no native load). */
@@ -389,6 +397,7 @@ object OverlayRuntime {
     fun setDirect() {
         active = false
         upFor = null
+        OverlayNetWatch.stop()   // B329
         if (started) {
             try { Log.i(TAG, "node stopped (another path chosen)") } catch (_: RuntimeException) {}   // JVM tests: no Log
             try { lib?.stop() } catch (_: Throwable) {}
@@ -440,6 +449,7 @@ object OverlayRuntime {
                 l.setDefaultRoute(ifName, gw)
                 l.start(stateDir, controlUrl, OverlayInApp.NODE_NAME, hubName)
                 started = true
+                lastFacts = facts(platform)
             } catch (e: Throwable) {
                 if (kindOf(e.message) != "already_started") return Outcome.Failed(kindOf(e.message))
                 started = true
@@ -472,6 +482,62 @@ object OverlayRuntime {
         return Outcome.Ready
     }
 
+    // B329: the network's changes told to the node (log line and count each; no address in either)
+    @Volatile var netChangesTold = 0
+        private set
+    @Volatile var netChangesSame = 0
+        private set
+    private val netKinds = java.util.TreeMap<String, Int>()
+    @Volatile private var lastFacts: String? = null
+    private fun facts(p: Platform): String = p.interfacesJson() + "|" + p.defaultRoute().let { it.first + "|" + it.second }
+
+    /**
+     * B329: Android said the network changed ([kind]: available, lost, link, caps). While the node runs it is told
+     * at once: the interfaces and the default route again, and its monitor wakes (as the overlay's own Android
+     * client does). A capabilities or link-properties call that changes nothing the node is told is counted, not
+     * told (the signal's strength alone fires them). Returns true when told.
+     */
+    @Synchronized
+    fun netChanged(kind: String, platform: Platform): Boolean {
+        val l = lib ?: return false
+        if (!started) return false
+        val f = facts(platform)
+        if ((kind == "caps" || kind == "link") && f == lastFacts) { netChangesSame++; return false }
+        lastFacts = f
+        val (ifName, gw) = platform.defaultRoute()
+        val told = try { l.networkChanged(platform.interfacesJson(), ifName, gw) >= 0 } catch (_: Throwable) { false }
+        netChangesTold++
+        netKinds[kind] = (netKinds[kind] ?: 0) + 1
+        try {
+            Log.i(TAG, "net change kind=$kind n=$netChangesTold route=${ifName.isNotEmpty()} gateway=${gw.isNotEmpty()} told=$told")
+        } catch (_: RuntimeException) {}   // JVM tests: no Log
+        return told
+    }
+
+    /** B329: the kinds told so far, e.g. "available:2,lost:2" (for the report). */
+    @Synchronized
+    fun netKindsLine(): String = netKinds.entries.joinToString(",") { "${it.key}:${it.value}" }
+
+    /** B329: the path held awake while a stream is up (the node's own pings to the hub). */
+    @Volatile var pathHeld = false
+        private set
+    const val HOLD_EVERY_MS = 2000
+
+    @Synchronized
+    fun holdPath(on: Boolean): Boolean {
+        val l = lib ?: return false
+        if (on && !(started && active)) return false
+        pathHeld = try { l.holdPath(on, HOLD_EVERY_MS) } catch (_: Throwable) { false }
+        try { Log.i(TAG, "net hold path=${if (on) "on" else "off"} held=$pathHeld") } catch (_: RuntimeException) {}
+        return pathHeld
+    }
+
+    /** B329: one number from the node's status JSON ("" or absent = -1). */
+    fun statusNumber(key: String): Long {
+        val s = try { lib?.status() } catch (_: Throwable) { null } ?: return -1
+        return Regex("\"" + Regex.escape(key) + "\":(\\d+)").find(s)?.groupValues?.get(1)?.toLongOrNull() ?: -1
+    }
+
     /** `direct` / `relayed` / `none` from the node's status, for the report; "" when no node. */
     fun conn(): String {
         val s = lib?.status() ?: return ""
@@ -482,6 +548,7 @@ object OverlayRuntime {
     @Synchronized
     fun resetForTest() {
         lib = null; started = false; forwarding = false; active = false; libraryLoads = 0; lastFailure = null; upFor = null
+        netChangesTold = 0; netChangesSame = 0; synchronized(this) { netKinds.clear() }; lastFacts = null; pathHeld = false
     }
 }
 
@@ -570,6 +637,7 @@ object OverlayGate {
                 if (OverlayRuntime.upFor == null) com.safeiot.privyhub.identity.PrivyHubIdentity.pathChanged()
                 OverlayRuntime.upFor = storedHost
                 Log.i(OverlayRuntime.TAG, "state=ready conn=${OverlayRuntime.conn()}")
+                OverlayNetWatch.start(activity.applicationContext)   // B329: every network change told at once
             }
             else {
                 // B292: never silent: the code in the log, on the TV, and in the next report
@@ -646,5 +714,55 @@ object StreamStartCode {
         phase.isNotBlank() && !phase.startsWith("Stability") ->
             "stuck_" + phase.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')
         else -> "not_stable"
+    }
+}
+
+/**
+ * B329: Android's own network callback (lost, available, link properties, capabilities), as the overlay's Android
+ * client registers it (INTERNET + NOT_VPN), each told to the running node at once on one worker thread.
+ * On while the in-app node runs; off when another path is chosen.
+ */
+object OverlayNetWatch {
+    @Volatile private var cb: android.net.ConnectivityManager.NetworkCallback? = null
+    @Volatile private var ctx: android.content.Context? = null
+    private val worker = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "overlay-net") }
+
+    val running: Boolean get() = cb != null
+
+    @Synchronized
+    fun start(context: android.content.Context) {
+        if (cb != null) return
+        val app = context.applicationContext ?: context
+        val platform = OverlayRuntime.Platform({ OverlayInApp.interfacesJson() }, { OverlayInApp.defaultRoute(app) })
+        fun tell(kind: String) { worker.execute { OverlayRuntime.netChanged(kind, platform) } }
+        val c = object : android.net.ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: android.net.Network) { tell("available") }
+            override fun onLost(network: android.net.Network) { tell("lost") }
+            override fun onLinkPropertiesChanged(network: android.net.Network, lp: android.net.LinkProperties) { tell("link") }
+            override fun onCapabilitiesChanged(network: android.net.Network, nc: android.net.NetworkCapabilities) { tell("caps") }
+        }
+        try {
+            val cm = app.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+            val req = android.net.NetworkRequest.Builder()
+                .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                .build()
+            cm.registerNetworkCallback(req, c)
+            cb = c; ctx = app
+            Log.i(OverlayRuntime.TAG, "net watch on")
+        } catch (e: Throwable) {
+            Log.w(OverlayRuntime.TAG, "net watch failed code=${e.javaClass.simpleName}")
+        }
+    }
+
+    @Synchronized
+    fun stop() {
+        val c = cb ?: return
+        try {
+            (ctx?.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager)
+                ?.unregisterNetworkCallback(c)
+        } catch (_: Throwable) {}
+        cb = null; ctx = null
+        try { Log.i(OverlayRuntime.TAG, "net watch off") } catch (_: RuntimeException) {}
     }
 }

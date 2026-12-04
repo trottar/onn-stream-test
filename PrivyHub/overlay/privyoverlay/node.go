@@ -96,6 +96,8 @@ type Node struct {
 	lastError string
 
 	pktIn, pktOut, bytesIn, bytesOut, drops atomic.Uint64
+
+	net netCounters // B329: network changes told, the path held awake
 }
 
 // NewNode returns a node backed by the overlay's embedded client.
@@ -156,6 +158,12 @@ type status struct {
 	PktIn       uint64 `json:"pkt_in"`
 	PktOut      uint64 `json:"pkt_out"`
 	Drops       uint64 `json:"drops"`
+	// B329: changes told / injected into the node's monitor; the path's pings while held (ok / failed)
+	NetChanges  uint64 `json:"net_changes"`
+	NetInjected uint64 `json:"net_injected"`
+	PathHeld    bool   `json:"path_held"`
+	PathPings   uint64 `json:"path_pings"`
+	PathFails   uint64 `json:"path_ping_fails"`
 }
 
 // OverlayAddress is the node's own overlay IPv4 once it is running, "" before (B297). The app declares it to the
@@ -176,6 +184,8 @@ func (n *Node) Status() string {
 	s.Started, s.Forwarders = n.started, len(n.fwds)
 	n.mu.Unlock()
 	s.PktIn, s.PktOut, s.Drops = n.pktIn.Load(), n.pktOut.Load(), n.drops.Load()
+	s.NetChanges, s.NetInjected = n.net.changes.Load(), n.net.injected.Load()
+	s.PathHeld, s.PathPings, s.PathFails = n.Holding(), n.net.pings.Load(), n.net.pingFails.Load()
 	if st, err := n.read(); err == nil {
 		s.State = st.backend
 		s.Up = st.backend == stateRunning
@@ -239,6 +249,7 @@ func (n *Node) WaitUp(timeoutMs int) error {
 
 // Stop closes every forwarder and the node. Safe to call twice; Start may follow.
 func (n *Node) Stop() error {
+	n.HoldPath(false, 0)
 	n.mu.Lock()
 	fwds, be := n.fwds, n.be
 	n.fwds, n.be, n.started, n.hubIP = nil, nil, false, netip.Addr{}

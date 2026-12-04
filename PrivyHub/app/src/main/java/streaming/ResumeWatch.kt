@@ -16,7 +16,12 @@ class ResumeWatch(
     // 15 s: the hub's own recovery after a long stall (the handover about 5 s after the stall, then an encoder restart
     // of 4.8-8.0 s in the emulator, 12-03) sends its keyframe up to about 13 s after the stall
     val boundMs: Long = 15_000L,
-    val pickFrames: Long = 10L
+    val pickFrames: Long = 10L,
+    /** B330: after the pick-up the watch stays up until the picture has run this long with no gap of [gapMs]
+     *  (0 = before B330: the watch stands down at the pick-up). A picture that stops inside it goes the same way
+     *  as no picture: a keyframe asked, a decoder reset within the limits, then the code with RESUME. */
+    val runMs: Long = 0L,
+    val gapMs: Long = 1_000L
 ) {
     companion object {
         const val CODE = "resume_no_picture"
@@ -45,7 +50,9 @@ class ResumeWatch(
         fun takeNotice(): String? { val t = pendingNotice; pendingNotice = null; return t }
     }
 
-    enum class Action { NONE, ASK_KEYFRAME, PICKED_UP, END }
+    enum class Action { NONE, ASK_KEYFRAME, PICKED_UP, END,
+        /** B330: the picture stopped inside the run: watched again as no picture. */ STOPPED,
+        /** B330: the picture ran [runMs] with no gap: the watch stands down. */ HELD }
 
     private var armedAtMs = -1L
     private var baseFrames = 0L
@@ -71,7 +78,41 @@ class ResumeWatch(
         baseFrames = renderedNow
         asked = false
         giveWays = 0
+        running = false; stopped = false
         returns++
+    }
+
+    // B330: the run after the pick-up, and a picture that stopped (in the run, or in ordinary play)
+    private var running = false
+    private var runStartMs = -1L
+    private var lastAdvanceMs = -1L
+    private var lastFrames = 0L
+    private var stopped = false
+    private var stoppedAtMs = -1L
+    private var stoppedFrames = 0L
+    var held = 0L; private set
+    var stoppedInRun = 0L; private set
+    var stuckInPlay = 0L; private set
+    /** B330: true while the picture is running out its bound (picked up, not yet held). */
+    val inRun: Boolean get() = armedFlag && running
+
+    private fun enterStopped(atMs: Long, renderedNow: Long) {
+        running = false
+        stopped = true; stoppedAtMs = atMs; stoppedFrames = renderedNow
+        armedAtMs = atMs; armedFlag = true
+        baseFrames = renderedNow
+        asked = false
+    }
+
+    /**
+     * B330: in ordinary play, frames arriving and none shown since [stoppedAtMs] (the play watch): watched as a
+     * return whose picture stopped (no new return counted; the decoder may give way though it showed frames).
+     */
+    fun onStuckInPlay(nowMs: Long, stoppedAt: Long, renderedNow: Long) {
+        if (armedFlag) return
+        giveWays = 0
+        stuckInPlay++
+        enterStopped(minOf(stoppedAt, nowMs), renderedNow)
     }
 
     private var giveWays = 0
@@ -83,8 +124,14 @@ class ResumeWatch(
      */
     @Synchronized
     fun mayGiveWay(nowMs: Long, builtAtMs: Long, rendered: Long): Boolean {
-        if (!armedFlag || rendered > 0L) return false
-        if (builtAtMs < 0L || nowMs - builtAtMs < GIVE_WAY_AFTER_MS) return false
+        if (!armedFlag || running) return false
+        // B330: a picture that stopped: the decoder that showed it gives way once it has shown nothing more for
+        // the same 1.5 s (before B330 only a decoder that had shown nothing at all)
+        val stuckSince = stopped && rendered <= stoppedFrames && nowMs - stoppedAtMs >= GIVE_WAY_AFTER_MS
+        if (!stuckSince) {
+            if (rendered > 0L) return false
+            if (builtAtMs < 0L || nowMs - builtAtMs < GIVE_WAY_AFTER_MS) return false
+        }
         if (giveWays >= MAX_GIVE_WAY) return false
         giveWays++
         decoderResets++
@@ -94,21 +141,43 @@ class ResumeWatch(
     /** A new decoder from [renderedNow] (its count starts again): the frames are counted from there. */
     fun rebase(renderedNow: Long) {
         baseFrames = renderedNow
+        if (stopped) stoppedFrames = renderedNow
+        if (running) lastFrames = renderedNow
     }
 
     /** The stream ended or the activity left again: nothing more to watch. */
     fun disarm() {
         armedAtMs = -1L
         armedFlag = false
+        running = false; stopped = false
     }
 
     fun tick(nowMs: Long, renderedNow: Long): Action {
+        if (running) {   // B330: the picture runs out its bound, or it stopped
+            if (renderedNow != lastFrames) { lastFrames = renderedNow; lastAdvanceMs = nowMs }
+            if (nowMs - lastAdvanceMs >= gapMs) {
+                stoppedInRun++
+                enterStopped(lastAdvanceMs, renderedNow)
+                return Action.STOPPED
+            }
+            if (nowMs - runStartMs >= runMs) {
+                running = false; armedAtMs = -1L; armedFlag = false
+                held++
+                return Action.HELD
+            }
+            return Action.NONE
+        }
         if (armedAtMs < 0L) return Action.NONE
         val waited = nowMs - armedAtMs
         if (renderedNow - baseFrames >= pickFrames) {
-            armedAtMs = -1L; armedFlag = false
             pickedUp++
             lastPickMs = waited
+            stopped = false
+            if (runMs > 0L) {   // B330: stay up until the picture has run
+                running = true; runStartMs = nowMs; lastAdvanceMs = nowMs; lastFrames = renderedNow
+            } else {
+                armedAtMs = -1L; armedFlag = false
+            }
             return Action.PICKED_UP
         }
         if (waited >= boundMs) {
@@ -134,6 +203,7 @@ class ResumeWatch(
     ).also {
         if (ended > 0L) it["code"] = 1L
         if (afterCodeStarts > 0L) it["after_code_starts"] = afterCodeStarts   // B323 (no key before the first)
+        if (runMs > 0L) { it["held"] = held; it["stopped_in_run"] = stoppedInRun; it["stuck_in_play"] = stuckInPlay }   // B330
     }   // B319: the code was shown (the report's resume_watch.code = 1)
 }
 
@@ -190,4 +260,49 @@ class AwayKeyframe {
     }
 
     fun clear() { idr = null; after.clear(); overflowed = false }
+}
+
+/**
+ * B330 (queue CS): in ordinary play, frames arriving and none shown (the decoder's queued count rising, its shown
+ * count still) for [stuckMs] is the same fault as a return with no picture: the activity hands it to the
+ * [ResumeWatch] (a keyframe asked, the decoder reset within the limits, then the code with RESUME), so a stuck
+ * decoder is never the user's to notice first. Before B330 nothing in the app answered it: the hub's own stall
+ * pause and encoder restarts came, and a decoder that had stopped showing stayed as it was. Pure; the caller's clock.
+ */
+class PlayWatch(val stuckMs: Long = 2_000L, val minArrived: Long = 10L) {
+    private var lastShown = -1L
+    private var lastShownAtMs = -1L
+    private var queuedAtShown = 0L
+    var stuck = 0L; private set
+    /** When the picture last advanced (for the watch's own clock). */
+    val stillSinceMs: Long get() = lastShownAtMs
+
+    /** One reading; true = stuck now (the caller arms the watch). [busy] = the resume watch is already up. */
+    fun tick(nowMs: Long, queued: Long, shown: Long, busy: Boolean): Boolean {
+        if (busy || shown != lastShown || lastShownAtMs < 0L || queued < queuedAtShown) {
+            lastShown = shown; lastShownAtMs = nowMs; queuedAtShown = queued
+            return false
+        }
+        if (nowMs - lastShownAtMs >= stuckMs && queued - queuedAtShown >= minArrived) {
+            stuck++
+            return true
+        }
+        return false
+    }
+
+    /** After the watch took it: the next reading starts again. */
+    fun reset() { lastShown = -1L; lastShownAtMs = -1L; queuedAtShown = 0L }
+}
+
+/** B330: `debug.privyhub.decoder=software` (absent = today): every start on the software decoder. For the proof. */
+object DecoderChoice {
+    const val PROPERTY = "debug.privyhub.decoder"
+    fun parse(value: String?): Boolean = value?.trim() == "software"
+    fun fromSystem(): Boolean =
+        try {
+            val get = Class.forName("android.os.SystemProperties").getMethod("get", String::class.java)
+            parse(get.invoke(null, PROPERTY) as? String)
+        } catch (_: Throwable) {
+            false
+        }
 }

@@ -9,6 +9,7 @@ import (
 
 	"tailscale.com/envknob"
 	"tailscale.com/ipn"
+	"tailscale.com/tailcfg"
 	"tailscale.com/tsnet"
 )
 
@@ -151,4 +152,38 @@ func (b *tsnetBackend) close() error {
 		return nil
 	}
 	return srv.Close()
+}
+
+// netChanged (B329): the node's monitor looks again at once, as the overlay's Android client's NetworkChanged does.
+func (b *tsnetBackend) netChanged() bool {
+	srv, err := b.server()
+	if err != nil || srv.Sys() == nil {
+		return false
+	}
+	nm, ok := srv.Sys().NetMon.GetOK()
+	if !ok || nm == nil {
+		return false
+	}
+	nm.InjectEvent()
+	return true
+}
+
+// ping (B329): one disco ping to a peer (the overlay's own layer, no IP at either end).
+func (b *tsnetBackend) ping(ctx context.Context, ip netip.Addr) error {
+	srv, err := b.server()
+	if err != nil {
+		return err
+	}
+	lc, err := srv.LocalClient()
+	if err != nil {
+		return err
+	}
+	res, err := lc.Ping(ctx, ip, tailcfg.PingDisco)
+	if err != nil {
+		return err
+	}
+	if res != nil && res.Err != "" {
+		return errors.New("overlay: ping failed")
+	}
+	return nil
 }

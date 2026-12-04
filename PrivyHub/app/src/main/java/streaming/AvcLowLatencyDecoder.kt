@@ -418,6 +418,8 @@ class AvcLowLatencyDecoder(
     // heartbeat. -1 while nothing has been output yet.
     // B7: the rendered-frame count, cheap (the stall signal's frame id)
     fun renderedFrameCount(): Long = renderedFrames.get()
+    /** B330: the frames queued to the decoder so far (the play watch reads it beside the shown count). */
+    fun queuedFrameCount(): Long = queuedFrames.get()
 
     /** B301: every frame between received and shown, named (FrameLedger); the pacer's terms 0 with it off. */
     fun ledger(): FrameLedger.Counts {

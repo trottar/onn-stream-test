@@ -51,6 +51,8 @@ log upload compiled out) and `-trimpath -ldflags "-s -w -buildid="`, into `~/pri
 
 | file | sha256 | size |
 |---|---|---|
+| `privyoverlay.aar` (**B329, CS**: the network's changes told to the node, the path held while streaming; three ABIs; built twice, the same hash; the pin in `AAR_PIN`) | `8e45a2be4ff51ee0939652bfb4cae51cb82dd9c9bfa48571771d6e586fb5b1a2` | 25,641,953 bytes (arm64-v8a 21,981,544, armeabi-v7a 21,108,784, x86_64 23,610,056 unpacked) |
+| `privyoverlay-sources.jar` (CS) | `001b022ab23f9f5c7f6ec9e1d6b3c2398294fa9110be855b390d30097ad75905` | 8,078 bytes |
 | `privyoverlay.aar` (**B297, CM**: adds the node's own overlay address; three ABIs) | `8c173f0e15aac3389a5f5f107e915283c50ad5c319125444837f49b121b9c3f2` | 25,626,482 bytes |
 | `privyoverlay-sources.jar` (CM) | `d542e35bc8acee023d6d237414c4c11ab1518a85e27f7951666e538f9668bcc6` | 8,004 bytes |
 | `privyoverlay.aar` (B292, three ABIs; superseded by CM's) | `77af13ef72386b85322f66241d71ef9dedac73c242fb4a1f2599722caed0e1a2` | 25,584,403 bytes |
