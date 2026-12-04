@@ -18,6 +18,13 @@ MAC, SSID, endpoint, serial, pad id, title, game id, path, key or sign-in link i
 - **No save written:** every game ended **Don't Save**; no SAVE pressed. The slots 1-3 of each game used: listing and
   hashes before and after, unchanged. No recovery save left at the end (`recovery_state_detail` `exists` false; one
   the run left goes by the app's own Discard, said in the record).
+- **B337 (queue CU): slot 0 is the hub's scratch, not a user's.** A user loads and sees only slots 1-3 (the
+  manager's `SAVE_STATE_SLOTS = (1, 2, 3)`; Continue reads the slot index; the start dialog's Load Save lists slots
+  1-3). Slot 0 (`<stem>.state` and its picture) is RetroArch's own working file: every SAVE, every LOAD and every
+  recovery save (a stall's and a move's alike) goes through it. So the comparison is: every slot 1-3 file, its
+  picture and the slot index the same hash before and after; slot 0 and its picture **named as scratch** (changed at
+  each move, expected); the recovery file gone at the end. (A PS2 game's move uses PCSX2's reserved slot 8, a
+  GameCube's Dolphin's reserved slot: neither a user's.)
 - The emulator under queue CM's rules (headless, its own adb server, its own serial only; a title the hub already
   has, launched as the app launches it; shut down at the end). No adb to a real device in part one.
 
@@ -47,9 +54,39 @@ MAC, SSID, endpoint, serial, pad id, title, game id, path, key or sign-in link i
    | 10 | the ownership question, both answers: the script asks for another title while the emulator plays | "leave": the game plays on; `take_over=1`: the emulator's stream closes with "Proof script started another game…" |
    | 11 | an unpaired asker: a plain call from the hub's LAN with no token, and the hub itself | "Pair this device with the hub first" |
    | 12 | B334: a PS2 game's Continue on the emulator (only if a PS2 title already has slot 1; read only) | `ps2_start_wait` row; the load answers; the stream after it; no "HTTP" on screen |
+   *Queue CU, the words as the app has them:* case 8 from the emulator (a handheld) is END → **"Move to TV"** (a
+   handheld with one TV names it that way; "Move to <name>" is a TV's form). Case 12: the start dialog has no button
+   named Continue: **"Load Save" → "Slot 1"**.
 5. **After, whatever the result:** the games ended Don't Save; the slots and the recovery index as before; the drop-in
    out, daemon-reload, one restart with nobody playing, **21 lines** read back; the test pairing removed; the emulator
    off and its adb server stopped; `git status --short` as before.
+
+## Again: cases 7, 8 and 9 (queue CU, after B336; about fifteen minutes)
+Part one's 12-04 run met 11 of 12; case 7 was not met: the emulator's own launch of the moved game was refused by the
+emulator manager ("A PrivyHub game session is already running" on its screen), and case 8 was met only because the
+script started a stream without a launch. B336 (hub only, no app change): the launch of the moved game from the
+device the move goes to **joins the kept, paused game** (no second start, no restart, no slot load; the launch's reply
+carries `cast_joined`, the log a `cast` row `move_joined`), and the manager's line never reaches a screen.
+- **Needs:** B336 committed and HEAD named; the rules above; nobody playing. The emulator keeps the test build it
+  has (B336 changed no app code; read its version, do not rebuild). The test pairing "Proof script" made again as in
+  step 3, removed at the end.
+- **The flag:** the same drop-in (`cast-proof.conf`, `PRIVYHUB_CAST=1`), daemon-reload, one restart with nobody
+  playing, 22 lines read back, `status` carries `cast`.
+- **Slots first:** the slot comparison per B337 above (slots 1-3, their pictures and the index hashed; slot 0 named
+  as scratch).
+- **Each once, in order:**
+  | # | case | met when |
+  |---|---|---|
+  | 7 | the script launches a game (its null stream, ready), then Move to the emulator | `move_started`, `cast_picked`; the emulator's launch answered with `cast_joined` (a `move_joined` row), **no** "Game launch failed" on its screen; its picture up, the game resumed; `cast_done`; owner the emulator; the script's notice "Moved to PrivyHub emulator test"; no recovery index after |
+  | 8 | back: the emulator's END → "Move to TV"; the script polls as a TV and **launches the app's way first** (`/plugins/games/launch?id=…` as the app sends it), then its null stream and ready | the script's launch answered with `cast_joined` (not "The hub is already running this game"); one emulator throughout (its process the same before and after, read with `pgrep`; the id not written down); `cast_done`; owner the script; the emulator's screen "Moved to Proof script" |
+  | 9 | a move from the emulator to the script that never starts | at 45 s the emulator is told "Proof script didn't start it. The game is paused here." with RESUME; RESUME brings its picture; `move_resumed_here`; the recovery save discarded |
+  If the emulator's own decoder shows no picture ("Could not bring the game back. Code: resume_no_picture", as in
+  12-04's case 9 and queue CM), write that as the emulator's, restart its app once, and judge the hub's part by the
+  rows: `move_joined` and no "already running" on its screen.
+- **After, whatever the result:** the games ended Don't Save; the slot comparison again (slots 1-3 and the index the
+  same; slot 0 and its picture named as scratch); no recovery index; the drop-in out, daemon-reload, one restart with
+  nobody playing, **21 lines** read back; the test pairing removed (`paired_devices.json` byte for byte the copy
+  before); the emulator off and its adb server stopped; `git status --short` as before.
 
 ## Part two — only at the user's "ready" (about fifteen minutes)
 - **Needs:** part one met. The flag on again (the same drop-in, one restart, nobody playing). The TV box gets the

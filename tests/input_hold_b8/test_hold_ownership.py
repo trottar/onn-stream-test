@@ -215,7 +215,9 @@ class AtBoth(unittest.TestCase):
         self.assertEqual((carry["pre_hold_frames"], carry["stall_frames"]), (59, 4))
         res = rig.row("resumed", "hold_return_stall")[0]
         self.assertEqual(res["output_age_ms"], 40)
-        self.assertEqual(res["packets_back_to_resume_ms"], 1348)
+        # B339 (queue CU): the hub floors to whole ms (int, as hold_tuning and link_drop_recovery do) and this rig's
+        # clock starts at the machine's own monotonic time, so 1.348 s floats to 1347 or 1348 with the uptime
+        self.assertAlmostEqual(res["packets_back_to_resume_ms"], 1348, delta=1)
         # the client's gate still sends gate-bit stalls over fresh output: ignored, no second pause
         for i in range(10):
             rig.stall(ret + 1.4 + 0.05 * i, 20, gate=True)

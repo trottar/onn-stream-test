@@ -372,11 +372,22 @@ class Rows(unittest.TestCase):
 
     def test_every_session_end_clears_it(self):
         src = (ROOT / "companion/games/emulator_manager.py").read_text()
-        self.assertEqual(src.count("self._network_cmd_port = None\n"), src.count("self._disc_session = None   # B71\n"))
         tree = ast.parse(src)
         launch = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "launch")
         first = ast.unparse(launch)
         self.assertLess(first.index("self._disc_session = None"), first.index("_launch_pcsx2"))
+        # B339 (queue CU): every session end (each function that clears the command port) clears the disc session
+        # too -- per function, tagged or not; the board game's launch is reached only after launch()'s own clear
+        # (B108 added it and `_party_stop`, which clears it untagged: the old literal count, 8 != 6, was stale)
+        ends = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)
+                and "self._network_cmd_port = None" in ast.unparse(n)]
+        self.assertGreaterEqual(len(ends), 8)
+        for fn in ends:
+            body = ast.unparse(fn)
+            if fn.name == "_launch_party":
+                self.assertLess(first.index("self._disc_session = None"), first.index("_launch_party"))
+                continue
+            self.assertIn("self._disc_session = None", body, fn.name)
 
 
 if __name__ == "__main__":

@@ -43,6 +43,11 @@ CANCEL_S = 5            # the TV's moment to cancel, said in the request it pick
 MOVE_S = 45.0           # a move's second device must have its picture up inside this
 NOTICE_S = 120.0        # a device's last notice (why its game ended / moved) is kept this long
 
+# B336: the emulator manager's refusal of a second start while a game runs, never shown; the words instead
+MANAGER_BUSY = "A PrivyHub game session is already running"
+BUSY_WORDS = "The hub is already running this game. Choose Resume to go back to it."
+GONE_WORDS = "The game isn't running on the hub any more."
+
 PAIRED_KIND = "session"
 CLASSES = ("tv", "handheld")
 
@@ -292,10 +297,12 @@ class CastBroker:
 
     def check_launch(self, caller: Caller, game_id: str, live_game_id: str | None, take_over: bool,
                      cast_id: str | None) -> tuple[str, dict[str, Any] | None]:
-        """Before the launch ends anything: ("go", None) | ("end", None) | ("move", None) | ("ask", question).
+        """Before the launch ends anything: ("go", None) | ("end", None) | ("move", None) | ("join", None) |
+        ("ask", question).
 
         "end": the caller took over a different title (the plugin ends the live game the normal way first);
         "move": the same title taken over (the live game stays; the stream goes to the caller).
+        "join": the device a move is going to, launching that game: it joins the kept, paused game (B336).
         """
         with self._lock:
             self._expire()
@@ -306,7 +313,7 @@ class CastBroker:
             # A move to this device, or a cast this device picked up whose sender owns the game or said take over
             move = self._pending_for(caller.client_id, "move")
             if move is not None and same and move.game_id == game_id:
-                return "go", None
+                return "join", None     # B336: join the kept, paused game (a second start is refused by the manager)
             consent = False
             if cast_id:
                 req = self._requests.get(cast_id)

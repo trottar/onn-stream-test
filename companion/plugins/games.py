@@ -3808,6 +3808,10 @@ class GamesPlugin:
                     return question or {"ok": False}
                 if verdict == "move":
                     self._cast_stop_stream()
+                # B336: the same title moving to this device joins the kept, paused game -- no second emulator, no
+                # restart, no slot load (the manager refuses a second start while a game runs: the proof's case 7)
+                if verdict in ("move", "join"):
+                    return self._cast_join(cast_caller, requested_id, client_ip, owns_now=verdict == "move")
             if live and requested_id and live.get("game_id") != requested_id:
                 self._end_live_session()
 
@@ -3826,11 +3830,14 @@ class GamesPlugin:
 
             try:
                 payload = self.handle_post(action, raw_query)
-            except Exception:
+            except Exception as exc:
                 try:
                     self._native_stream.end_game_session()
                 except Exception:
                     pass
+                # B336 (PRIVYHUB_CAST=1): the manager's own line never reaches a screen; absent: today's raise
+                if cast_caller is not None and _cast.MANAGER_BUSY in str(exc):
+                    raise RuntimeError(_cast.BUSY_WORDS) from exc
                 raise
 
             if not payload.get("active", False):
@@ -4659,6 +4666,26 @@ class GamesPlugin:
         except Exception:
             pass
         return kept
+
+    def _cast_join(self, caller: Any, game_id: str, client_ip: str, owns_now: bool) -> dict[str, Any]:
+        """B336: a move's device "launching" the moved game joins the kept, paused game: its own pads for the
+        controller, the paused handoff answered as a launch's, nothing started, restarted or loaded. Its stream start
+        and `native-stream-ready` then resume it (the move done there)."""
+        status = self._emulator.status()
+        if not status.get("active", False):
+            raise RuntimeError(_cast.GONE_WORDS)
+        try:
+            self._native_stream.ensure_game_controller(client_ip)
+        except Exception as exc:
+            raise RuntimeError("The hub couldn't set up this device's controllers. Try again.") from exc
+        if not status.get("paused", False):
+            status = self._emulator.pause()
+        if owns_now:                       # the same title taken over by the question's answer: this device's now
+            self._cast_broker.on_launched(caller, game_id)
+        self._recovery._log("cast", step="move_joined", from_class=self._cast_broker._cls(caller.client_id),
+                            from_name=caller.name)
+        return {"ok": True, "plugin": self.PLUGIN_ID, "active": True, "paused": bool(status.get("paused", False)),
+                "game_session": status, "native_stream": self._native_stream.status(), "cast_joined": True}
 
     def handle_decoder_session_log(
         self,
