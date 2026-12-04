@@ -151,9 +151,59 @@ object HandheldGeometry {
     fun catalogColumns(handheld: Boolean, touchscreen: Boolean, widthDp: Int, tvGuideList: Boolean): Int =
         when {
             tvGuideList -> 1
+            // G6-PHONE1 (the user, 2026-12-04: "just one row for everything on phone"): one card per row where two
+            // 300-dp cards do not fit (the phone upright, 384 dp); the tablet upright (800 dp) keeps 2
+            handheld && touchscreen && widthDp < CATALOG_TWO_COLUMN_DP -> 1
             handheld && touchscreen && widthDp < CATALOG_FULL_WIDTH_DP -> 2
             else -> 3
         }
+
+    /** G6-PHONE1: a catalog card's fixed width (G6-HM4: the cards keep their 300 dp in 2 and 3 columns). */
+    const val CATALOG_CARD_DP = 300
+
+    /** G6-PHONE1: each side of a card: the list's padding (12 dp, `source_scroll`) and the card's margin (6 dp). */
+    const val CATALOG_SIDE_DP = 12 + 6
+
+    /**
+     * G6-PHONE1: two columns need 2 x (300 + 2 x 6) + 2 x 12 = 648 dp (as [CATALOG_FULL_WIDTH_DP] is three's);
+     * narrower than that the second card ran off the right edge (the phone, 384 dp), so one column.
+     */
+    const val CATALOG_TWO_COLUMN_DP = 2 * (CATALOG_CARD_DP + 2 * 6) + 2 * 12
+
+    /** G6-PHONE1: in one column a card takes the width less the list's padding and its margins; else its 300 dp. */
+    fun catalogCardWidthDp(columns: Int, widthDp: Int): Int =
+        if (columns == 1) widthDp - 2 * CATALOG_SIDE_DP else CATALOG_CARD_DP
+
+    /**
+     * G6-PHONE1: the handheld menu's top bar shares the width among its buttons (BACK, REFRESH, SETTINGS, STOP),
+     * the title hidden, only where the menu is one column; the tablet upright and the TV keep today's bar.
+     */
+    fun compactTopBar(handheld: Boolean, touchscreen: Boolean, widthDp: Int): Boolean =
+        handheld && touchscreen && widthDp < CATALOG_TWO_COLUMN_DP
+
+    /** G6-PHONE1: the top bar's own padding (16 dp each side) and the gap after each button (10 dp), as the layout. */
+    const val TOP_BAR_PADDING_DP = 16
+    const val TOP_BAR_GAP_DP = 10
+
+    /** G6-PHONE1: a compact button's text padding each side (MaterialButton's own is 24 dp, too wide at 384). */
+    const val TOP_BAR_BUTTON_PAD_DP = 4
+
+    /** G6-PHONE1: a compact button's text shrinks from its own size only as far as needed, not below this. */
+    const val TOP_BAR_MIN_TEXT_SP = 10
+
+    /** G6-PHONE1: one compact button's width: the bar less its padding and the gaps, shared equally. */
+    fun topBarButtonWidthDp(widthDp: Int, buttons: Int): Float =
+        (widthDp - 2 * TOP_BAR_PADDING_DP - (buttons - 1) * TOP_BAR_GAP_DP).toFloat() / buttons
+
+    /** G6-PHONE1: the room for a compact button's text. */
+    fun topBarTextRoomDp(widthDp: Int, buttons: Int): Float =
+        topBarButtonWidthDp(widthDp, buttons) - 2 * TOP_BAR_BUTTON_PAD_DP
+
+    /**
+     * G6-PHONE1: the menu's root takes the status and navigation bars' insets as padding only on the handheld
+     * screen (Android 15 draws an app targeting 35+ edge to edge); the TV never has the handheld choice.
+     */
+    fun menuTakesSystemBarInsets(handheld: Boolean, touchscreen: Boolean): Boolean = handheld && touchscreen
 }
 
 /**

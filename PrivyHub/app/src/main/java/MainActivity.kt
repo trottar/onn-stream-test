@@ -1077,6 +1077,26 @@ class MainActivity : AppCompatActivity() {
         hasTouchscreen() &&
             getSharedPreferences("privyhub_game_screen", MODE_PRIVATE).getString("mode", "tv") == "handheld"
 
+    // G6-PHONE1: the menu on the handheld screen (one column, the top bar fitting, clear of the system bars). Made
+    // the first time the handheld choice is on; without it (the TV: no touchscreen) nothing here touches a view.
+    private var handheldMenuFit: com.safeiot.privyhub.streaming.HandheldMenuFit? = null
+
+    private fun applyHandheldMenuFit() {
+        val handheld = useHandheldGameScreen()
+        if (!handheld && handheldMenuFit == null) return
+        val fit = handheldMenuFit
+            ?: com.safeiot.privyhub.streaming.HandheldMenuFit(
+                root = findViewById<ViewGroup>(android.R.id.content).getChildAt(0),
+                title = breadcrumbText,
+                buttons = listOf(backButton, refreshButton, settingsButton, stopButton)
+            ).also { handheldMenuFit = it }
+        val geo = com.safeiot.privyhub.streaming.HandheldGeometry
+        fit.apply(
+            insets = geo.menuTakesSystemBarInsets(handheld, touchscreen = true),
+            compact = geo.compactTopBar(handheld, touchscreen = true, widthDp = resources.configuration.screenWidthDp)
+        )
+    }
+
     private fun saveHandheldGameScreen(handheld: Boolean) {
         getSharedPreferences("privyhub_game_screen", MODE_PRIVATE).edit()
             .putString("mode", if (handheld) "handheld" else "tv").apply()
@@ -1853,6 +1873,9 @@ class MainActivity : AppCompatActivity() {
 
         sourceGrid.removeAllViews()
 
+        // G6-PHONE1: only with the handheld choice (returns at once otherwise)
+        applyHandheldMenuFit()
+
         val tvGuideListPage =
             isCurrentTvResultPage()
 
@@ -2493,6 +2516,16 @@ class MainActivity : AppCompatActivity() {
                     1,
                     1f
                 )
+        } else if (sourceGrid.columnCount == 1 && useHandheldGameScreen()) {
+            // G6-PHONE1: one column on the handheld screen: the card takes the width less the list's padding and its
+            // margins (and the root's insets padding at the sides), never wider than the screen
+            val root = findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
+            layoutParams.width =
+                (dp(
+                    com.safeiot.privyhub.streaming.HandheldGeometry.catalogCardWidthDp(
+                        1, resources.configuration.screenWidthDp
+                    )
+                ) - root.paddingLeft - root.paddingRight).coerceAtLeast(dp(120))
         } else {
             layoutParams.width =
                 dp(300)

@@ -1,0 +1,340 @@
+diff --git a/PrivyHub/app/src/main/java/MainActivity.kt b/PrivyHub/app/src/main/java/MainActivity.kt
+index 8133b20f..e2d2436e 100644
+--- a/PrivyHub/app/src/main/java/MainActivity.kt
++++ b/PrivyHub/app/src/main/java/MainActivity.kt
+@@ -1077,6 +1077,26 @@ class MainActivity : AppCompatActivity() {
+         hasTouchscreen() &&
+             getSharedPreferences("privyhub_game_screen", MODE_PRIVATE).getString("mode", "tv") == "handheld"
+ 
++    // G6-PHONE1: the menu on the handheld screen (one column, the top bar fitting, clear of the system bars). Made
++    // the first time the handheld choice is on; without it (the TV: no touchscreen) nothing here touches a view.
++    private var handheldMenuFit: com.safeiot.privyhub.streaming.HandheldMenuFit? = null
++
++    private fun applyHandheldMenuFit() {
++        val handheld = useHandheldGameScreen()
++        if (!handheld && handheldMenuFit == null) return
++        val fit = handheldMenuFit
++            ?: com.safeiot.privyhub.streaming.HandheldMenuFit(
++                root = findViewById<ViewGroup>(android.R.id.content).getChildAt(0),
++                title = breadcrumbText,
++                buttons = listOf(backButton, refreshButton, settingsButton, stopButton)
++            ).also { handheldMenuFit = it }
++        val geo = com.safeiot.privyhub.streaming.HandheldGeometry
++        fit.apply(
++            insets = geo.menuTakesSystemBarInsets(handheld, touchscreen = true),
++            compact = geo.compactTopBar(handheld, touchscreen = true, widthDp = resources.configuration.screenWidthDp)
++        )
++    }
++
+     private fun saveHandheldGameScreen(handheld: Boolean) {
+         getSharedPreferences("privyhub_game_screen", MODE_PRIVATE).edit()
+             .putString("mode", if (handheld) "handheld" else "tv").apply()
+@@ -1853,6 +1873,9 @@ class MainActivity : AppCompatActivity() {
+ 
+         sourceGrid.removeAllViews()
+ 
++        // G6-PHONE1: only with the handheld choice (returns at once otherwise)
++        applyHandheldMenuFit()
++
+         val tvGuideListPage =
+             isCurrentTvResultPage()
+ 
+@@ -2493,6 +2516,16 @@ class MainActivity : AppCompatActivity() {
+                     1,
+                     1f
+                 )
++        } else if (sourceGrid.columnCount == 1 && useHandheldGameScreen()) {
++            // G6-PHONE1: one column on the handheld screen: the card takes the width less the list's padding and its
++            // margins (and the root's insets padding at the sides), never wider than the screen
++            val root = findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
++            layoutParams.width =
++                (dp(
++                    com.safeiot.privyhub.streaming.HandheldGeometry.catalogCardWidthDp(
++                        1, resources.configuration.screenWidthDp
++                    )
++                ) - root.paddingLeft - root.paddingRight).coerceAtLeast(dp(120))
+         } else {
+             layoutParams.width =
+                 dp(300)
+diff --git a/PrivyHub/app/src/main/java/streaming/HandheldInput.kt b/PrivyHub/app/src/main/java/streaming/HandheldInput.kt
+index e17f64e2..9f866a1f 100644
+--- a/PrivyHub/app/src/main/java/streaming/HandheldInput.kt
++++ b/PrivyHub/app/src/main/java/streaming/HandheldInput.kt
+@@ -151,9 +151,59 @@ object HandheldGeometry {
+     fun catalogColumns(handheld: Boolean, touchscreen: Boolean, widthDp: Int, tvGuideList: Boolean): Int =
+         when {
+             tvGuideList -> 1
++            // G6-PHONE1 (the user, 2026-12-04: "just one row for everything on phone"): one card per row where two
++            // 300-dp cards do not fit (the phone upright, 384 dp); the tablet upright (800 dp) keeps 2
++            handheld && touchscreen && widthDp < CATALOG_TWO_COLUMN_DP -> 1
+             handheld && touchscreen && widthDp < CATALOG_FULL_WIDTH_DP -> 2
+             else -> 3
+         }
++
++    /** G6-PHONE1: a catalog card's fixed width (G6-HM4: the cards keep their 300 dp in 2 and 3 columns). */
++    const val CATALOG_CARD_DP = 300
++
++    /** G6-PHONE1: each side of a card: the list's padding (12 dp, `source_scroll`) and the card's margin (6 dp). */
++    const val CATALOG_SIDE_DP = 12 + 6
++
++    /**
++     * G6-PHONE1: two columns need 2 x (300 + 2 x 6) + 2 x 12 = 648 dp (as [CATALOG_FULL_WIDTH_DP] is three's);
++     * narrower than that the second card ran off the right edge (the phone, 384 dp), so one column.
++     */
++    const val CATALOG_TWO_COLUMN_DP = 2 * (CATALOG_CARD_DP + 2 * 6) + 2 * 12
++
++    /** G6-PHONE1: in one column a card takes the width less the list's padding and its margins; else its 300 dp. */
++    fun catalogCardWidthDp(columns: Int, widthDp: Int): Int =
++        if (columns == 1) widthDp - 2 * CATALOG_SIDE_DP else CATALOG_CARD_DP
++
++    /**
++     * G6-PHONE1: the handheld menu's top bar shares the width among its buttons (BACK, REFRESH, SETTINGS, STOP),
++     * the title hidden, only where the menu is one column; the tablet upright and the TV keep today's bar.
++     */
++    fun compactTopBar(handheld: Boolean, touchscreen: Boolean, widthDp: Int): Boolean =
++        handheld && touchscreen && widthDp < CATALOG_TWO_COLUMN_DP
++
++    /** G6-PHONE1: the top bar's own padding (16 dp each side) and the gap after each button (10 dp), as the layout. */
++    const val TOP_BAR_PADDING_DP = 16
++    const val TOP_BAR_GAP_DP = 10
++
++    /** G6-PHONE1: a compact button's text padding each side (MaterialButton's own is 24 dp, too wide at 384). */
++    const val TOP_BAR_BUTTON_PAD_DP = 4
++
++    /** G6-PHONE1: a compact button's text shrinks from its own size only as far as needed, not below this. */
++    const val TOP_BAR_MIN_TEXT_SP = 10
++
++    /** G6-PHONE1: one compact button's width: the bar less its padding and the gaps, shared equally. */
++    fun topBarButtonWidthDp(widthDp: Int, buttons: Int): Float =
++        (widthDp - 2 * TOP_BAR_PADDING_DP - (buttons - 1) * TOP_BAR_GAP_DP).toFloat() / buttons
++
++    /** G6-PHONE1: the room for a compact button's text. */
++    fun topBarTextRoomDp(widthDp: Int, buttons: Int): Float =
++        topBarButtonWidthDp(widthDp, buttons) - 2 * TOP_BAR_BUTTON_PAD_DP
++
++    /**
++     * G6-PHONE1: the menu's root takes the status and navigation bars' insets as padding only on the handheld
++     * screen (Android 15 draws an app targeting 35+ edge to edge); the TV never has the handheld choice.
++     */
++    fun menuTakesSystemBarInsets(handheld: Boolean, touchscreen: Boolean): Boolean = handheld && touchscreen
+ }
+ 
+ /**
+diff --git a/PrivyHub/app/src/main/java/streaming/HandheldMenuFit.kt b/PrivyHub/app/src/main/java/streaming/HandheldMenuFit.kt
+new file mode 100644
+index 00000000..8abfd317
+--- /dev/null
++++ b/PrivyHub/app/src/main/java/streaming/HandheldMenuFit.kt
+@@ -0,0 +1,103 @@
++package com.safeiot.privyhub.streaming
++
++import android.util.TypedValue
++import android.view.View
++import android.widget.LinearLayout
++import android.widget.TextView
++import androidx.core.view.ViewCompat
++import androidx.core.view.WindowInsetsCompat
++import androidx.core.widget.TextViewCompat
++
++/**
++ * G6-PHONE1: the main menu on the handheld screen. Made only once the handheld choice is on (never on the TV, which
++ * has no touchscreen); it keeps every view's own values and puts them back when the choice is turned off.
++ *  - [insets]: the root takes the system bars' insets (and a cutout's) as padding, so nothing is drawn under the
++ *    status bar or the gesture bar on Android 15; off, the root's own padding and the insets passed on unchanged.
++ *  - [compact]: the top bar's buttons share its width equally (the same gaps), text one line, shrinking from its own
++ *    size only as far as needed (not below [HandheldGeometry.TOP_BAR_MIN_TEXT_SP]); the title is hidden.
++ */
++class HandheldMenuFit(
++    private val root: View,
++    private val title: View,
++    private val buttons: List<TextView>,
++) {
++    private class Saved(
++        val lp: LinearLayout.LayoutParams,
++        val textPx: Float,
++        val padStart: Int,
++        val padEnd: Int,
++        val minWidth: Int,
++        val minimumWidth: Int,
++        val maxLines: Int,
++    )
++
++    private val saved = buttons.map {
++        Saved(
++            LinearLayout.LayoutParams(it.layoutParams as LinearLayout.LayoutParams),
++            it.textSize, it.paddingStart, it.paddingEnd, it.minWidth, it.minimumWidth, it.maxLines
++        )
++    }
++    private val titleVisibility = title.visibility
++    private val rootPad = intArrayOf(root.paddingLeft, root.paddingTop, root.paddingRight, root.paddingBottom)
++    private var insetsOn = false
++    private var compactOn = false
++
++    init {
++        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
++            if (!insetsOn) {
++                v.setPadding(rootPad[0], rootPad[1], rootPad[2], rootPad[3])
++                insets
++            } else {
++                val bars = insets.getInsets(
++                    WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
++                )
++                v.setPadding(rootPad[0] + bars.left, rootPad[1] + bars.top, rootPad[2] + bars.right, rootPad[3] + bars.bottom)
++                WindowInsetsCompat.CONSUMED
++            }
++        }
++    }
++
++    fun apply(insets: Boolean, compact: Boolean) {
++        if (insetsOn != insets) {
++            insetsOn = insets
++            ViewCompat.requestApplyInsets(root)
++        }
++        if (compactOn == compact) return
++        compactOn = compact
++        title.visibility = if (compact) View.GONE else titleVisibility
++        val dm = root.resources.displayMetrics
++        val pad = TypedValue.applyDimension(
++            TypedValue.COMPLEX_UNIT_DIP, HandheldGeometry.TOP_BAR_BUTTON_PAD_DP.toFloat(), dm
++        ).toInt()
++        val minPx = TypedValue.applyDimension(
++            TypedValue.COMPLEX_UNIT_SP, HandheldGeometry.TOP_BAR_MIN_TEXT_SP.toFloat(), dm
++        ).toInt()
++        buttons.forEachIndexed { i, b ->
++            val s = saved[i]
++            if (compact) {
++                b.layoutParams = LinearLayout.LayoutParams(0, s.lp.height, 1f).also {
++                    it.marginStart = s.lp.marginStart
++                    it.marginEnd = s.lp.marginEnd
++                }
++                b.minWidth = 0
++                b.minimumWidth = 0
++                b.setPaddingRelative(pad, b.paddingTop, pad, b.paddingBottom)
++                b.maxLines = 1
++                val maxPx = s.textPx.toInt()
++                if (maxPx > minPx) {
++                    TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(
++                        b, minPx, maxPx, 1, TypedValue.COMPLEX_UNIT_PX
++                    )
++                }
++            } else {
++                TextViewCompat.setAutoSizeTextTypeWithDefaults(b, TextViewCompat.AUTO_SIZE_TEXT_TYPE_NONE)
++                b.setTextSize(TypedValue.COMPLEX_UNIT_PX, s.textPx)
++                b.layoutParams = LinearLayout.LayoutParams(s.lp)
++                b.minWidth = s.minWidth
++                b.minimumWidth = s.minimumWidth
++                b.setPaddingRelative(s.padStart, b.paddingTop, s.padEnd, b.paddingBottom)
++                b.maxLines = if (s.maxLines < 0) Int.MAX_VALUE else s.maxLines   // -1: none was set
++            }
++        }
++    }
++}
+diff --git a/PrivyHub/app/src/test/java/streaming/G6Phone1Test.kt b/PrivyHub/app/src/test/java/streaming/G6Phone1Test.kt
+new file mode 100644
+index 00000000..ad93eacc
+--- /dev/null
++++ b/PrivyHub/app/src/test/java/streaming/G6Phone1Test.kt
+@@ -0,0 +1,103 @@
++package com.safeiot.privyhub.streaming
++
++import java.io.File
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++/**
++ * G6-PHONE1: the phone's upright menu in one column, its top bar fitting the width, clear of the system bars; only
++ * behind the handheld choice. The phone 384 x 853 dp (Android 15), the tablet 800 x 1333 dp (Android 13), the TV 960 dp.
++ */
++class G6Phone1Test {
++
++    private val phone = 384
++    private val tablet = 800
++
++    // the widest of three bold sans faces measured on the hub (fontTools, advance widths): "SETTINGS" is 4.746 em in
++    // Noto Sans Bold and 5.000 em in Liberation Sans Bold (Arial's metrics); Roboto's is between. DejaVu (5.518) is not
++    // an Android face. Above this bound the text shrinks (auto-size) rather than cut off.
++    private val settingsEm = 5.0f
++
++    @Test fun oneColumnOnThePhoneTwoOnTheTablet() {
++        assertEquals(648, HandheldGeometry.CATALOG_TWO_COLUMN_DP)
++        assertEquals(1, HandheldGeometry.catalogColumns(handheld = true, touchscreen = true, widthDp = phone, tvGuideList = false))
++        assertEquals(2, HandheldGeometry.catalogColumns(handheld = true, touchscreen = true, widthDp = tablet, tvGuideList = false))
++        // the phone on its side (853 dp) fits two 300-dp cards
++        assertEquals(2, HandheldGeometry.catalogColumns(handheld = true, touchscreen = true, widthDp = 853, tvGuideList = false))
++        assertEquals(1, HandheldGeometry.catalogColumns(handheld = true, touchscreen = true, widthDp = 647, tvGuideList = false))
++        assertEquals(2, HandheldGeometry.catalogColumns(handheld = true, touchscreen = true, widthDp = 648, tvGuideList = false))
++    }
++
++    @Test fun withoutTheHandheldChoiceTodaysColumns() {
++        for (w in listOf(phone, tablet, 960, 1333)) {
++            assertEquals(3, HandheldGeometry.catalogColumns(handheld = false, touchscreen = true, widthDp = w, tvGuideList = false))
++            assertEquals(3, HandheldGeometry.catalogColumns(handheld = false, touchscreen = false, widthDp = w, tvGuideList = false))
++            assertEquals(3, HandheldGeometry.catalogColumns(handheld = true, touchscreen = false, widthDp = w, tvGuideList = false))
++            assertEquals(1, HandheldGeometry.catalogColumns(handheld = false, touchscreen = false, widthDp = w, tvGuideList = true))
++        }
++    }
++
++    @Test fun oneCardFitsTheScreenLessTheMargins() {
++        val card = HandheldGeometry.catalogCardWidthDp(1, phone)
++        assertEquals(phone - 36, card)                      // 348 dp
++        assertTrue(card + 2 * HandheldGeometry.CATALOG_SIDE_DP <= phone)
++        // two and three columns keep their 300 dp, and two of them fit from 648 dp
++        assertEquals(300, HandheldGeometry.catalogCardWidthDp(2, tablet))
++        assertEquals(300, HandheldGeometry.catalogCardWidthDp(3, 960))
++        assertTrue(2 * (300 + 12) + 24 <= HandheldGeometry.CATALOG_TWO_COLUMN_DP)
++    }
++
++    @Test fun theTopBarsButtonsFitThePhone() {
++        assertTrue(HandheldGeometry.compactTopBar(handheld = true, touchscreen = true, widthDp = phone))
++        assertFalse(HandheldGeometry.compactTopBar(handheld = true, touchscreen = true, widthDp = tablet))
++        assertFalse(HandheldGeometry.compactTopBar(handheld = false, touchscreen = true, widthDp = phone))
++        assertFalse(HandheldGeometry.compactTopBar(handheld = false, touchscreen = false, widthDp = 960))
++        // BACK, REFRESH, SETTINGS and STOP (always shown) share 384 dp: 80.5 dp each, 72.5 dp for text
++        val each = HandheldGeometry.topBarButtonWidthDp(phone, 4)
++        assertEquals(80.5f, each, 0.01f)
++        assertTrue(4 * each + 3 * HandheldGeometry.TOP_BAR_GAP_DP + 2 * HandheldGeometry.TOP_BAR_PADDING_DP <= phone + 0.01f)
++        // SETTINGS at its own 14 sp fits whole on one line: no shrinking needed at 384 dp
++        assertTrue(settingsEm * 14f <= HandheldGeometry.topBarTextRoomDp(phone, 4))
++        // the auto-size floor is under the 14 sp, so a wider face or a larger font scale shrinks rather than cuts
++        assertTrue(HandheldGeometry.TOP_BAR_MIN_TEXT_SP < 14)
++        // today's fixed widths overflowed the phone: 32 + 104 + 112 + 122 + 104 + 30 = 504 dp > 384
++        assertTrue(32 + 104 + 112 + 122 + 104 + 30 > phone)
++    }
++
++    @Test fun insetsOnlyOnTheHandheldScreen() {
++        assertTrue(HandheldGeometry.menuTakesSystemBarInsets(handheld = true, touchscreen = true))
++        assertFalse(HandheldGeometry.menuTakesSystemBarInsets(handheld = false, touchscreen = true))
++        assertFalse(HandheldGeometry.menuTakesSystemBarInsets(handheld = true, touchscreen = false))
++        assertFalse(HandheldGeometry.menuTakesSystemBarInsets(handheld = false, touchscreen = false))
++        val fit = File("src/main/java/streaming/HandheldMenuFit.kt").readText()
++        assertTrue(fit.contains("if (!insetsOn) {\n                v.setPadding(rootPad[0], rootPad[1], rootPad[2], rootPad[3])\n                insets"))
++        assertTrue(fit.contains("WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()"))
++    }
++
++    @Test fun theTvMenuIsUnchanged() {
++        // the TV's columns: 3, the guide list 1
++        assertEquals(3, HandheldGeometry.catalogColumns(handheld = false, touchscreen = false, widthDp = 960, tvGuideList = false))
++        // its top bar's widths and gaps as in the layout (16 dp padding; 104 / 112 / 122 / 104 dp; 10 dp gaps)
++        val xml = File("src/main/res/layout/activity_main.xml").readText()
++        val bar = xml.substringAfter("android:id=\"@+id/top_control_bar\"").substringBefore("</LinearLayout>")
++        assertTrue(bar.contains("android:paddingStart=\"16dp\"") && bar.contains("android:paddingEnd=\"16dp\""))
++        for (w in listOf("104dp", "112dp", "122dp")) assertTrue(w, bar.contains("android:layout_width=\"$w\""))
++        assertEquals(2, Regex("android:layout_width=\"104dp\"").findAll(bar).count())
++        assertEquals(3, Regex("android:layout_marginEnd=\"10dp\"").findAll(bar).count())
++        assertFalse(xml.contains("fitsSystemWindows"))
++        // MainActivity: the fit is made only with the handheld choice; the card's width is today's 300 dp otherwise
++        val main = File("src/main/java/MainActivity.kt").readText()
++        assertTrue(main.contains("val handheld = useHandheldGameScreen()\n        if (!handheld && handheldMenuFit == null) return"))
++        assertTrue(main.contains("} else if (sourceGrid.columnCount == 1 && useHandheldGameScreen()) {"))
++        assertTrue(main.contains("        } else {\n            layoutParams.width =\n                dp(300)\n        }"))
++        // no insets listener anywhere else in the menu
++        assertEquals(1, Regex("setOnApplyWindowInsetsListener").findAll(fit()).count())
++        assertFalse(main.contains("setOnApplyWindowInsetsListener"))
++        // the handheld choice needs a touchscreen (the onn has none)
++        assertTrue(main.contains("private fun useHandheldGameScreen(): Boolean =\n        hasTouchscreen() &&"))
++    }
++
++    private fun fit() = File("src/main/java/streaming/HandheldMenuFit.kt").readText()
++}

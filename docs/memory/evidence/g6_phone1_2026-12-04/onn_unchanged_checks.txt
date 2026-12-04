@@ -1,0 +1,10 @@
+1 manifest NativeStreamActivity element vs pre-G6: 4d36c0bbfc04341d 4d36c0bbfc04341d EQUAL | manifest changed by PHONE1: no
+2 NativeStreamActivity changed by PHONE1: no | hook defaults today's: 10/10
+3 PadSlots.kt unchanged since pre-G6
+3 PointerGuard.kt unchanged since pre-G6
+4 MainActivity changed by PHONE1: yes | hunks 3, lines removed 0, added 33 | each behind useHandheldGameScreen(): OK | earlier G6 statements still inside: OK
+6 the TV's menu: layout (top bar 104/112/122/104 dp, 16 dp padding) unchanged: yes | columns 3 / guide list 1 as today: OK | card 300 dp otherwise: OK | no insets listener or fitsSystemWindows in MainActivity: OK | G6Phone1Test.theTvMenuIsUnchanged passed: yes
+5 companion/, tools/ and data/ changed by PHONE1: no
+  another session's uncommitted files, present at this task's start and not touched by it: []
+PHONE1's code change: files ['PrivyHub/app/src/main/java/MainActivity.kt', 'PrivyHub/app/src/main/java/streaming/HandheldInput.kt', 'PrivyHub/app/src/main/java/streaming/HandheldMenuFit.kt', 'PrivyHub/app/src/test/java/streaming/G6Phone1Test.kt']
+ALL SIX OK
