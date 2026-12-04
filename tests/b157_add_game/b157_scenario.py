@@ -10,7 +10,7 @@ import fake_capture as fc
 try:
     agw = root / "ag"
     (agw / "dropins").mkdir(parents=True, exist_ok=True)
-    for i in range(22):
+    for i in range(21):
         (agw / "dropins" / f"line{i:02d}.conf").write_text(f"[Service]\nEnvironment=PRIVYHUB_LINE{i:02d}=1\n")
     ctl = agw / "systemctl"
     ctl.write_text("#!/bin/sh\nif [ \"$1\" = \"--user\" ] && [ \"$2\" = \"list-units\" ]; then\n"

@@ -191,7 +191,7 @@ GAMECUBE = "PRIVYHUB_GAMECUBE=1"
 STEP_HOLD = "PRIVYHUB_STEP_HOLD_STARVED=1"
 # The two measuring switches (kept on 2026-11-30, the user's "Keep"; session A, ONN_GUARD_2026-11-30.md /
 # ONN_CONFIRM_D_2026-11-30.md): B243's shown pace and B234's press timing on the hub, each through its own drop-in
-# (shown-pace.conf, press-timing.conf); with HOME_TRIAL the environ is exactly these twenty-two names
+# (shown-pace.conf, press-timing.conf); with HOME_TRIAL the environ was these twenty-two names (now twenty-one: below)
 SHOWN_PACE = "PRIVYHUB_SHOWN_PACE=1"
 PRESS_TIMING = "PRIVYHUB_PRESS_TIMING=1"
 # HOME_TRIAL_ON (2026-12-01, session A, evidence/HOME_TRIAL_ON_2026-12-01.md): B266's home trial, A TEST IN
@@ -199,11 +199,13 @@ PRESS_TIMING = "PRIVYHUB_PRESS_TIMING=1"
 # (HOME_TRIAL_OFF, evidence/HOME_TRIAL_OFF_2026-12-03.md): out of ADOPTED; the constant kept for the way back
 HOME_TRIAL = "PRIVYHUB_HOME_TRIAL=fec"
 # OVERLAY_HOME_ON (2026-12-03, the user's "Yes"; evidence/OVERLAY_HOME_ON_2026-12-03.md): B289 + B305's overlay-home
-# start (overlay-home.conf), the twenty-third line; with HOME_TRIAL off the environ is again exactly twenty-two names
+# start (overlay-home.conf), the twenty-third line; with HOME_TRIAL off the environ was again twenty-two names -- OFF at
+# the user's word, 2026-12-03 (OVERLAY_HOME_OFF, evidence/OVERLAY_HOME_OFF_2026-12-03.md: the tablet's streams got worse):
+# out of ADOPTED, the constant kept for the way back; the environ is exactly twenty-one names
 OVERLAY_HOME = "PRIVYHUB_OVERLAY_HOME_START=1"
 ADOPTED = sorted([LIVE, INDEX, SNES_CORE, RECOVERY, SNES_CAPTURE, OVERLAY, IDENTITY, AUDIO_CODEC, LINK_REPORT,
                   LINK_RECOVERY, RESTART_FAST, RESTART_FAST_UNLOCK, REMOTE, STEP_IN_PLACE, VOD_LOG, PS2, N64, GAMECUBE,
-                  STEP_HOLD, SHOWN_PACE, PRESS_TIMING, OVERLAY_HOME])
+                  STEP_HOLD, SHOWN_PACE, PRESS_TIMING])
 FLAG_NAMES = ["PRIVYHUB_ADAPTIVE_BITRATE_INJECT", "PRIVYHUB_ADAPTIVE_BITRATE_TOP", "PRIVYHUB_PS1_LOOK",
               "PRIVYHUB_NATIVE_PROFILE_ID", "PRIVYHUB_FEC_SCHEME"]
 RA_CFG = Path.home() / ".config/retroarch/config"
