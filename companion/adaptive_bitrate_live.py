@@ -160,6 +160,14 @@ if (os.environ.get("PRIVYHUB_STEP_HOLD_STARVED") or "").strip() == "1":
 
     STEP_HOLD = _step_hold.from_environ(os.environ)
 
+# B325: one ladder -- start low, climb while clean, only with PRIVYHUB_LADDER_CLIMB set. Absent = today: nothing
+# imported, every hook below skipped. (The start at the floor rides the umbrella: remote_umbrella.)
+LADDER_CLIMB = None
+if (os.environ.get("PRIVYHUB_LADDER_CLIMB") or "").strip():
+    import ladder_climb as _ladder_climb
+
+    LADDER_CLIMB = _ladder_climb.from_environ(os.environ)
+
 try:  # the reference profile's id; a pure module, safe for the unit tests
     from native_stream_profiles import NATIVE_GAME_720P60_REFERENCE as _REFERENCE_PROFILE
     REFERENCE_PROFILE_ID = _REFERENCE_PROFILE.id
@@ -342,6 +350,8 @@ class LivePolicy(ab.ShadowPolicy):
         self.rate_limited_now = False
         if STEP_HOLD is not None:   # B233
             STEP_HOLD.reset(self)
+        if LADDER_CLIMB is not None:   # B325
+            LADDER_CLIMB.reset(self)
 
     def end_session(self) -> None:
         """`session_ended`: back to the reference, every timer cleared (C1)."""
@@ -460,7 +470,11 @@ class LivePolicy(ab.ShadowPolicy):
     def _decide(self, kind: str, m: dict[str, Any], elapsed: int, ctx: dict[str, Any],
                 *, injected: bool = False) -> list[dict[str, Any]]:
         direction = "up" if kind == "INCREASE" else "down"
-        if kind == "INCREASE":
+        # B325: the climb's own step or take-back (None = today: never true)
+        climb = LADDER_CLIMB is not None and m.get("trigger") in (_ladder_climb.TRIGGER_UP, _ladder_climb.TRIGGER_BACK)
+        if climb and m.get("trigger") == _ladder_climb.TRIGGER_BACK:
+            target = int(m["back_to_kbps"])
+        elif kind == "INCREASE":
             target = next((k for k in self.ladder if k > self.level_kbps), None)
             if target is None:
                 return self._refuse(kind, "at_reference", None, m, injected=injected, state=ab.REFERENCE)
@@ -475,7 +489,12 @@ class LivePolicy(ab.ShadowPolicy):
             if blocked is not None:
                 return self._refuse(kind, "remote_cap", target, m, injected=injected, state=ab.HOLD_DOWN, **blocked)
 
-        left = self.hold_left(kind)
+        left = 0 if climb else self.hold_left(kind)   # B325: a climb step and its take-back have their own bounds
+        if climb and direction == "up":
+            retry_left = LADDER_CLIMB.retry_hold_left(self, target, int(ctx.get("clock_ms", elapsed)))
+            if retry_left > 0:
+                return self._refuse(kind, _ladder_climb.REASON_RETRY, target, m, injected=injected,
+                                    state=ab.HOLD_DOWN, climb_retry_left_ms=retry_left)
         if left > 0:
             return self._refuse(kind, "hold_down", target, m, injected=injected, state=ab.HOLD_DOWN,
                                 hold_down_left_reports=left)
@@ -496,13 +515,17 @@ class LivePolicy(ab.ShadowPolicy):
 
         guards = dict(ctx.get("guards") or {})
         guards["session_age_60s"] = elapsed >= MIN_SESSION_AGE_MS
+        if climb:   # B325: the climb's own first-step age instead (a take-back is never held by age)
+            del guards["session_age_60s"]
+            if direction == "up":
+                guards["climb_min_age"] = elapsed >= _ladder_climb.MIN_AGE_MS
         failing = sorted(name for name, ok in guards.items() if not ok)
         if failing:
             return self._refuse(kind, "guard", target, m, injected=injected, state=self.state
                                 if self.state != ab.REFERENCE else ab.PRESSURE, guards_failing=failing)
 
         clock = int(ctx.get("clock_ms", elapsed))
-        if self.acting:
+        if self.acting and not climb:   # B325: climb steps are not in the rate limit (nor counted in it)
             recent = self._recent_transitions(clock)
             if len(recent) >= RATE_LIMIT_TRANSITIONS:
                 self.rate_limited_now = True
@@ -512,6 +535,16 @@ class LivePolicy(ab.ShadowPolicy):
         self.rate_limited_now = False
 
         changes = self.direction_changes
+        if climb:   # B325: not counted by the oscillation guard (the retry hold bounds the climb's own back-and-forth)
+            rows = self._transition(kind, direction, target, m, changes, clock, injected=injected)
+            if self.acting:
+                for r in rows:
+                    if r.get("event") == "transition":
+                        r["climb"] = dict(m.get("climb") or {}, **({"take_back": {k: m.get(k) for k in (
+                            "why", "reports_after_step", "not_clean_after_step", "lost_packets_delta",
+                            "unrecoverable_groups_delta")}} if m.get("trigger") == _ladder_climb.TRIGGER_BACK else {}))
+                        LADDER_CLIMB.after_transition(self, r, clock)
+            return rows
         if self.last_direction is not None and direction != self.last_direction:
             changes = [t for t in self.direction_changes if elapsed - t <= ab.OSCILLATION_WINDOW_MS] + [elapsed]
             if len(changes) >= ab.OSCILLATION_CHANGES:
@@ -558,7 +591,8 @@ class LivePolicy(ab.ShadowPolicy):
             row["trigger"] = trigger
         if self.acting:
             self.transitions += 1
-            self.transition_times_ms.append(clock)
+            if not (LADDER_CLIMB is not None and trigger in (_ladder_climb.TRIGGER_UP, _ladder_climb.TRIGGER_BACK)):
+                self.transition_times_ms.append(clock)   # B325: climb steps are kept out of the rate limit
             self.pending = {"class": kind, "from_kbps": prev, "to_kbps": target,
                             "decision_sequence": self.decision_seq, "injected": injected}
             row["transitions_this_session"] = self.transitions
@@ -643,6 +677,10 @@ class LivePolicy(ab.ShadowPolicy):
             # it enters the increase window as not clean.
             self.last_disposition = "resync"
             self.last_clean = False
+            if LADDER_CLIMB is not None and self.acting:   # B325: a resync is not clean for the climb either
+                back = LADDER_CLIMB.note(self, dict(s, fps=None))
+                if back is not None:
+                    return events + self._decide("ROUTINE", back, int(elapsed), ctx)
             self.inc_window.append(False)
             self._rung_append(False, ctx)
             self.clean_count = sum(self.inc_window)
@@ -655,6 +693,11 @@ class LivePolicy(ab.ShadowPolicy):
         self.inc_window.append(bool(self.last_clean))
         self._rung_append(bool(self.last_clean), ctx)
         self.clean_count = sum(self.inc_window)
+
+        if LADDER_CLIMB is not None and self.acting:   # B325: a step followed by trouble goes back at once
+            back = LADDER_CLIMB.note(self, s)
+            if back is not None:
+                return events + self._decide("ROUTINE", back, int(elapsed), ctx)
 
         if self.escalation is not None and (ctx.get("guards") or {}).get("recovery_playing"):
             # C3-L4-N1 backstop: recovery is PLAYING again and the blackout
@@ -695,6 +738,14 @@ class LivePolicy(ab.ShadowPolicy):
                                                       "rung_window_reports": len(self.rung_window),
                                                       "rung_clean_reports": sum(self.rung_window)},
                                          int(elapsed), ctx)
+
+        if self.level_kbps < REFERENCE_KBPS and LADDER_CLIMB is not None and self.acting:
+            # B325: the climb's windows replace the 90-report rule (early steps quickly, later ones slower)
+            up = LADDER_CLIMB.want_up(self, int(elapsed))
+            if up is not None:
+                return events + self._decide("INCREASE", up, int(elapsed), ctx)
+            e = self._set_state(ab.RECOVERY_PROBATION, "climb_counting")
+            return events + ([e] if e else [])
 
         if self.level_kbps < REFERENCE_KBPS:
             if len(self.inc_window) >= INCREASE_WINDOW_REPORTS and self.clean_count >= INCREASE_CLEAN_NEEDED:
@@ -898,6 +949,12 @@ class LiveController:
                      **({"top": TOP_1080P, "ladder_kbps": list(LADDER_WITH_RUNG_KBPS)} if self.top_1080p else {})})
         if REMOTE_CAP is not None:   # G5-S4: the cap's configuration, once
             self._write(REMOTE_CAP.config_row())
+        if LADDER_CLIMB is not None:   # B325: the climb's numbers, once
+            self._write(LADDER_CLIMB.config_row("floor (with the umbrella)"
+                                                if (os.environ.get("PRIVYHUB_REMOTE") or "").strip() == "1"
+                                                else "today's (no umbrella: the start rung is not changed)"))
+        elif (os.environ.get("PRIVYHUB_LADDER_CLIMB") or "").strip():
+            self._write({"event": "ladder_climb_config", "ignored": True, "reason": "unknown value (only 1)"})
 
     # -- wiring (the games plugin, once) -----------------------------------
     def bind(self, *, actuator: Callable[[int], dict[str, Any]], context: Callable[[], dict[str, Any]],
@@ -946,6 +1003,8 @@ class LiveController:
             s = ab._sample(telemetry)
             if STEP_HOLD is not None:   # B233: the report's stale drops beside the sample (no row writes it)
                 s = STEP_HOLD.sample(s, telemetry)
+            if LADDER_CLIMB is not None:   # B325: the report's FEC and stale counters beside it (no row writes them)
+                s = LADDER_CLIMB.sample(s, telemetry)
             with self._lock:
                 self._last_observed_unix_ms = int(time.time() * 1000)
                 if stream_bitrate_kbps:

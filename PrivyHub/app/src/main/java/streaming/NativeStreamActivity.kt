@@ -48,6 +48,10 @@ open class NativeStreamActivity :
         const val EXTRA_STALE_OUTPUT_MS =
             "privyhub.stale_output_ms"
 
+        // B323 (queue CR): the start was asked by RESUME on the "Could not bring the game back" message
+        const val EXTRA_AFTER_CODE =
+            "privyhub.after_code"
+
         fun pausedFrameFileName(
             gameTitle: String
         ): String {
@@ -630,6 +634,9 @@ open class NativeStreamActivity :
             }
         }
 
+        // B323: a start still waiting for the old stream's end is dropped with its surface
+        cancelCleanStart()
+
         // B32: a brief loss of the screen keeps the session (null = today)
         if (sessionStarted && !isFinishing && surfaceHold?.let { beginSurfaceHold(it) } == true) return
 
@@ -677,7 +684,13 @@ open class NativeStreamActivity :
     override fun onResume() {
         super.onResume()
         if (sessionStarted) streamWifiLock?.acquire()
+        // B326: the pad's motion unbuffered, only with debug.privyhub.pad_unbuffered=1 (false = today: nothing asked)
+        if (padUnbuffered) padUnbufferedAsked = PadUnbuffered.apply(true, window.decorView, surfaceView)
     }
+
+    // B326 (queue CR): read once (false = today)
+    private val padUnbuffered: Boolean by lazy { PadUnbuffered.fromSystem() }
+    private var padUnbufferedAsked = false
 
     override fun onDestroy() {
         uiHandler.removeCallbacks(
@@ -705,6 +718,9 @@ open class NativeStreamActivity :
         if (sessionStarted) {
             return
         }
+
+        // B323: a clean start: nothing of an old stream left (its screen ended, its codecs released, its stop sent)
+        if (!cleanStartGo(surface)) return
 
         val host =
             intent.getStringExtra(
@@ -892,7 +908,8 @@ open class NativeStreamActivity :
                                     sps = sps,
                                     pps = pps,
                                     staleOutputMs =
-                                        requestedStaleOutputMs()
+                                        requestedStaleOutputMs(),
+                                    softwareCodec = softwareDecoder   // B323
                                 ).also { d ->
                                     // B234: the render hook (null = today)
                                     pressTiming?.let { pt -> d.onRendered = { p, s -> pt.onRendered(p, s) } }
@@ -957,6 +974,18 @@ open class NativeStreamActivity :
             }
         // B10: the loss guard on the receiver (null = today)
         receiver?.lossGuard = lossGuard
+
+        // B323: RESUME after the code is watched as a return is: a picture within the bound, or the code again (with
+        // RESUME), never a frozen screen
+        if (intent.getBooleanExtra(EXTRA_AFTER_CODE, false)) {
+            armResumeWatch()
+            resumeWatch.afterCodeStarts++
+            Log.i(OverlayRuntime.TAG, "clean start after the code: waited ${cleanStartWaitedMs} ms" +
+                (if (cleanStartAtBound) " (at the bound)" else "") +
+                (if (softwareDecoder) ", the software decoder (codes in a row ${ResumeWatch.codesInARow})" else ""))
+        } else {
+            ResumeWatch.codesInARow = 0   // a start from the menu: the count starts again
+        }
 
         streamState =
             "Starting host stream..."
@@ -1358,6 +1387,7 @@ open class NativeStreamActivity :
         }
 
         stopping = true
+        StreamTeardown.begin(teardownToken)   // B323
 
         // B15: a recreation hands the open session to the next instance's start (report, stop, start in order); a
         // pending another instance already flushed is not posted twice (null = today)
@@ -1365,6 +1395,8 @@ open class NativeStreamActivity :
             thermalSampler?.stop()
             sessionStarted = false
             stopLocalPipeline()
+            // B323: the next instance's start carries the end to the hub
+            StreamTeardown.localDone(teardownToken); StreamTeardown.hostDone(teardownToken)
             return
         }
 
@@ -1380,6 +1412,7 @@ open class NativeStreamActivity :
         sessionStarted = false
 
         stopLocalPipeline()
+        StreamTeardown.localDone(teardownToken)   // B323
 
         val host =
             intent.getStringExtra(
@@ -1388,12 +1421,14 @@ open class NativeStreamActivity :
                 ?.trim()
                 .orEmpty()
 
+        if (host.isBlank()) StreamTeardown.hostDone(teardownToken)   // B323: nothing to tell
         if (host.isNotBlank()) {
             thread(
                 start = true,
                 isDaemon = true,
                 name = "PrivyHub-Native-Stop"
             ) {
+              try {
                 if (
                     !report.isNullOrBlank()
                 ) {
@@ -1418,8 +1453,60 @@ open class NativeStreamActivity :
                     )
                 } catch (_: Exception) {
                 }
+              } finally {
+                StreamTeardown.hostDone(teardownToken)   // B323: the stop has reached the hub (or failed)
+              }
             }
         }
+    }
+
+    // B323 (queue CR): the clean start. Asked at the start; true = go now. Waiting shows one line and asks again.
+    private val teardownToken = StreamTeardown.newToken()
+    // B323: the software decoder only for a RESUME after two codes in a row (12-04 in the emulator: the default
+    // decoder of a clean start stuck the same way twice; read once, at the first decoder)
+    private val softwareDecoder: Boolean by lazy {
+        ResumeWatch.softwareFor(intent.getBooleanExtra(EXTRA_AFTER_CODE, false), ResumeWatch.codesInARow)
+    }
+    private var cleanStartAskedMs = -1L
+    private var cleanStartWaitedMs = 0L
+    private var cleanStartAtBound = false
+    private var cleanStartSurface: Surface? = null
+    private val cleanStartRetry: Runnable by lazy {
+        Runnable {
+            val s = cleanStartSurface ?: return@Runnable
+            if (!sessionStarted && !isFinishing && !isDestroyed && s.isValid) startSession(s)
+        }
+    }
+
+    private fun cleanStartGo(surface: Surface): Boolean {
+        val now = System.nanoTime() / 1_000_000L
+        if (cleanStartAskedMs < 0L) cleanStartAskedMs = now
+        val d = StreamTeardown.decide(teardownToken, cleanStartAskedMs, now)
+        if (d == TeardownGate.Decision.WAIT) {
+            if (cleanStartSurface == null) {
+                statusView.text = "Closing the last stream…"
+                Log.i(OverlayRuntime.TAG, "clean start: waiting (screens ending ${StreamTeardown.gate.endingOthers(teardownToken)}, " +
+                    "codecs alive ${StreamTeardown.liveCodecs()})")
+            }
+            cleanStartSurface = surface
+            uiHandler.removeCallbacks(cleanStartRetry)
+            uiHandler.postDelayed(cleanStartRetry, StreamTeardown.POLL_MS)
+            return false
+        }
+        val waited = now - cleanStartAskedMs
+        val atBound = d == TeardownGate.Decision.GO_AFTER_BOUND
+        // kept from the wait (a second ask by the overlay's own path goes at once and does not clear it)
+        if (waited > 0L || atBound) { cleanStartWaitedMs = waited; cleanStartAtBound = atBound }
+        if (atBound) Log.w(OverlayRuntime.TAG, "clean start: went on at the bound (${cleanStartWaitedMs} ms)")
+        cleanStartAskedMs = -1L
+        cleanStartSurface = null
+        return true
+    }
+
+    private fun cancelCleanStart() {
+        uiHandler.removeCallbacks(cleanStartRetry)
+        cleanStartSurface = null
+        cleanStartAskedMs = -1L
     }
 
 
@@ -2623,6 +2710,11 @@ open class NativeStreamActivity :
         if (InAppCost.used.isNotEmpty()) root.put("inapp_cost", JSONObject(InAppCost.used as Map<*, *>))
         // B307: the returns to a running stream and how each ended (no key before the first return)
         if (resumeWatch.returns > 0L) root.put("resume_watch", JSONObject(resumeWatch.reportFields() as Map<*, *>))
+        // B326: the pad's motion asked unbuffered (no key without the property)
+        if (padUnbuffered) root.put("pad_unbuffered", padUnbufferedAsked)
+        // B323: a start that waited for the old stream's end (no key when it went at once)
+        if (cleanStartWaitedMs > 0L || cleanStartAtBound) root.put("clean_start", JSONObject()
+            .put("waited_ms", cleanStartWaitedMs).put("at_bound", cleanStartAtBound))
 
         // B34: the slot map (null = today: no key)
         padSlots?.let { s ->
@@ -4636,6 +4728,9 @@ open class NativeStreamActivity :
         backExitInProgress =
             true
 
+        // B323: this screen is ending: a start elsewhere waits until it has (before the menu's RESUME can be pressed)
+        StreamTeardown.begin(teardownToken)
+
         pausedFrameCaptureStatus =
             "requested"
 
@@ -4870,11 +4965,14 @@ open class NativeStreamActivity :
                     Log.i(OverlayRuntime.TAG, "resume watch: no picture yet, keyframe asked")
                     uiHandler.postDelayed(resumeWatchTick, ResumeWatch.TICK_MS)
                 }
-                ResumeWatch.Action.PICKED_UP ->
+                ResumeWatch.Action.PICKED_UP -> {
+                    ResumeWatch.codesInARow = 0   // B323: a picture
                     Log.i(OverlayRuntime.TAG, "resume watch: picked up after ${resumeWatch.lastPickMs} ms")
+                }
                 ResumeWatch.Action.END -> {
                     Log.w(OverlayRuntime.TAG, "resume watch: no picture in ${resumeWatch.boundMs} ms, code=${ResumeWatch.CODE}")
                     statusView.text = ResumeWatch.MESSAGE
+                    ResumeWatch.codesInARow++   // B323
                     ResumeWatch.leaveNotice()   // B319: the menu shows it until dismissed
                     capturePausedFrameAndFinish()
                 }
@@ -4907,7 +5005,8 @@ open class NativeStreamActivity :
                         sps = sps,
                         pps = pps,
                         staleOutputMs =
-                            requestedStaleOutputMs()
+                            requestedStaleOutputMs(),
+                        softwareCodec = softwareDecoder   // B323
                     ).also { d ->
                         // B234: the render hook on the rebuilt decoder too (null = today)
                         pressTiming?.let { pt -> d.onRendered = { p, s -> pt.onRendered(p, s) } }

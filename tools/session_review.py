@@ -276,6 +276,22 @@ def ex_shadow(r):
             "path": r.get("path_class")}
 
 
+def ex_climb(r):
+    """B325: a climb step or take-back (PRIVYHUB_LADDER_CLIMB=1); every other ladder row None."""
+    if r.get("event") != "transition" or not isinstance(r.get("climb"), dict):
+        return None
+    c = r["climb"]
+    why = (c.get("take_back") or {}).get("why") or ("clean %s of %s reports" % (c.get("clean_reports"), c.get("window_reports")))
+    return {"_k": r.get("decision_sequence"), "from": r.get("from_kbps"), "to": r.get("to_kbps"),
+            "kind": r.get("trigger"), "why": why}
+
+
+def climb_steps(rows, start):
+    """B325: the stream's climb steps, each with its second from the start, its rungs and why."""
+    return [{"at_s": round(t - start), "from": r["from"], "to": r["to"], "kind": r["kind"], "why": r["why"]}
+            for t, r in rows]
+
+
 # --------------------------------------------------------------------------------------------------- the spine
 def local_name_to_utc(fname):
     """Per-session game logs are named in the hub's local time (America/New_York)."""
@@ -903,6 +919,7 @@ def ingest(paths, settle_min=10.0, now=None, out=print, emu=False):
         rec = load_stream(paths, "native_stream_recovery.log", "at_utc", ex_recovery, since)
         gaps = load_stream(paths, "native_stream_ctrl_gaps.log", "start_utc", ex_gap, since)
         onn = load_stream(paths, "onn_samples.jsonl", "at_utc", ex_onn, since)      # B246
+        climb = load_stream(paths, "adaptive_bitrate_shadow.jsonl", "at_utc", ex_climb, since)   # B325
         gc_files = gc_vblank_files(paths.repo) if emu else []                      # B278
         starts = sorted(x[0] for x in cand)
         used_wan = {ts(r.get("wan_closed_utc")) for r in read_table(paths.table) if r.get("wan_closed_utc")}
@@ -919,6 +936,9 @@ def ingest(paths, settle_min=10.0, now=None, out=print, emu=False):
             if emu:   # B278 (absent: emulator_speed None, as before)
                 row["emulator_speed"] = emu_speed(row, fr, gc_files)
             row["opal_faults"] = opal_faults(paths, start, end)   # B284 (None: no read of the Opal covered it)
+            cs = climb_steps(window(climb, start, end), start)   # B325: no climb row = no key (today's row)
+            if cs:
+                row["climb_steps"] = cs
             if "video" not in rep:
                 row["sources"]["client_report"] = False
                 row["played_why"] += " (no client end-of-session report: heartbeat rows only)"

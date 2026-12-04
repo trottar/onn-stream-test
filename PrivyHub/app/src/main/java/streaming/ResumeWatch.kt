@@ -30,6 +30,14 @@ class ResumeWatch(
 
         @Volatile private var pendingNotice: String? = null
 
+        /** B323: the codes in a row (a return's, then each start after the code that ended with it); a picture or a
+         *  start from the menu clears it. At [SOFTWARE_AFTER_CODES] the next RESUME builds the software decoder. */
+        @Volatile var codesInARow = 0
+        const val SOFTWARE_AFTER_CODES = 2
+
+        /** B323: the decoder a start uses: the software one only for a RESUME after two codes in a row. */
+        fun softwareFor(afterCode: Boolean, codes: Int): Boolean = afterCode && codes >= SOFTWARE_AFTER_CODES
+
         /** B319: the stream screen leaves [MESSAGE] for the menu. */
         fun leaveNotice(text: String = MESSAGE) { pendingNotice = text }
 
@@ -48,6 +56,8 @@ class ResumeWatch(
     var keyframesAsked = 0L; private set
     var ended = 0L; private set
     var lastPickMs = -1L; private set
+    /** B323: starts asked by RESUME after the code, each watched as a return (counted in [returns] too). */
+    var afterCodeStarts = 0L
     @Volatile var decoderResets = 0L; private set
 
     @Volatile private var armedFlag = false
@@ -121,7 +131,10 @@ class ResumeWatch(
     fun reportFields(): LinkedHashMap<String, Long> = linkedMapOf(
         "returns" to returns, "picked_up" to pickedUp, "keyframes_asked" to keyframesAsked, "ended" to ended,
         "last_pick_ms" to lastPickMs, "kept_keyframe_shown" to keptShown, "decoder_resets" to decoderResets
-    ).also { if (ended > 0L) it["code"] = 1L }   // B319: the code was shown (the report's resume_watch.code = 1)
+    ).also {
+        if (ended > 0L) it["code"] = 1L
+        if (afterCodeStarts > 0L) it["after_code_starts"] = afterCodeStarts   // B323 (no key before the first)
+    }   // B319: the code was shown (the report's resume_watch.code = 1)
 }
 
 /**

@@ -41,6 +41,7 @@ object BuildIdentity {
         "debug.privyhub.overlay_hub",
         "debug.privyhub.overlay_in_app",
         "debug.privyhub.pad_slots",
+        "debug.privyhub.pad_unbuffered",   // B326: the pad unbuffered (debug only)
         "debug.privyhub.paused_bar_fit",
         "debug.privyhub.player_prompt",
         "debug.privyhub.pointer_hide",

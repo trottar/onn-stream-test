@@ -65,7 +65,9 @@ class AvcLowLatencyDecoder(
     // probe can characterize it. The product default is 60 and nothing in
     // the product path supplies anything else.
     private val staleOutputMs: Long =
-        DEFAULT_STALE_OUTPUT_MS
+        DEFAULT_STALE_OUTPUT_MS,
+    // B323: the platform's software AVC decoder instead of the default (hardware) one; false = today
+    softwareCodec: Boolean = false
 ) {
     // B234: press timing's render hook (the frame's pts, now us); null = today
     @Volatile
@@ -259,9 +261,10 @@ class AvcLowLatencyDecoder(
     private var lowLatencyEnabled = false
 
     private val codec =
-        MediaCodec.createDecoderByType(
-            MediaFormat.MIMETYPE_VIDEO_AVC
-        )
+        ((if (softwareCodec) createSoftwareAvc() else null)
+            ?: MediaCodec.createDecoderByType(
+                MediaFormat.MIMETYPE_VIDEO_AVC
+            )).also { StreamTeardown.codecOpened() }   // B323: counted until released
 
     private val codecName: String
     private val hardwareAccelerated: Boolean
@@ -350,13 +353,20 @@ class AvcLowLatencyDecoder(
             }
         }
 
-        codec.configure(
-            format,
-            surface,
-            null,
-            0
-        )
-        codec.start()
+        try {
+            codec.configure(
+                format,
+                surface,
+                null,
+                0
+            )
+            codec.start()
+        } catch (error: Exception) {
+            // B323: a codec that could not start is released here (it was never counted down before: leaked)
+            try { codec.release() } catch (_: Exception) {}
+            StreamTeardown.codecReleased()
+            throw error
+        }
 
         worker =
             thread(
@@ -624,6 +634,18 @@ class AvcLowLatencyDecoder(
         )
     }
 
+    /** B323: the platform's own software AVC decoder (c2.android / OMX.google), or null where there is none. */
+    private fun createSoftwareAvc(): MediaCodec? = try {
+        val name = android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS).codecInfos
+            .firstOrNull { i ->
+                !i.isEncoder && i.supportedTypes.any { it.equals(MediaFormat.MIMETYPE_VIDEO_AVC, true) } &&
+                    (i.name.startsWith("c2.android.") || i.name.startsWith("OMX.google."))
+            }?.name
+        name?.let { MediaCodec.createByCodecName(it) }
+    } catch (_: Exception) {
+        null
+    }
+
     fun close() {
         running = false
         worker.interrupt()
@@ -770,6 +792,7 @@ class AvcLowLatencyDecoder(
                 codec.release()
             } catch (_: Exception) {
             }
+            StreamTeardown.codecReleased()   // B323: only now is this decoder gone
         }
     }
 

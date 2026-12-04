@@ -86,6 +86,6 @@ class B319ResumeGiveWayTest {
         assertTrue(resume.contains("ResumeWatch.takeNotice()"))
         assertTrue(resume.contains(".setCancelable(false)"))
         assertTrue(resume.contains(".setNegativeButton(\"OK\", null)"))
-        assertTrue(resume.contains(".setPositiveButton(\"RESUME\") { _, _ -> if (gameSessionActive) openNativeGameStream() }"))
+        assertTrue(resume.contains(".setPositiveButton(\"RESUME\") { _, _ -> if (gameSessionActive) openNativeGameStream(afterCode = true) }"))   // B323: a clean start
     }
 }

@@ -119,6 +119,12 @@ class RemoteUmbrella:
                 self.lan_start = sr.StartRung(self.lan_start_raw)
             else:
                 self.lan_start_note = "ignored: not floor or a LAN rung below 7000 (%s)" % list(sr.LAN_LIST[:-1])
+        # B325: PRIVYHUB_LADDER_CLIMB=1 -- a lan (and overlay-home) session starts at the floor too, when no lan start
+        # rung is given and the start rung is the umbrella's own (absent = today: this line does nothing)
+        if (self.lan_start is None and not self.lan_start_raw and self.start is not None
+                and (environ.get("PRIVYHUB_LADDER_CLIMB") or "").strip() == "1"):
+            self.lan_start = sr.StartRung("floor")
+            self.lan_start_note = "floor: PRIVYHUB_LADDER_CLIMB=1 (B325)"
         self.telemetry: Any = None
         self.telemetry_note = "not built yet (the first remote session builds it)"
         # B289: an overlay session at home starts like home (None = today: overlay_home not imported)

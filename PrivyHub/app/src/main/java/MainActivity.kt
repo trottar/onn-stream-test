@@ -9311,7 +9311,7 @@ class MainActivity : AppCompatActivity() {
             ""
         }
 
-    private fun openNativeGameStream() {
+    private fun openNativeGameStream(afterCode: Boolean = false) {
 
         // B297: the stream screen gets the stored host, never the menu's loopback (its own gate decides the path;
         // given loopback it stopped the node on 12-02). The property absent: the same host as today.
@@ -9341,6 +9341,9 @@ class MainActivity : AppCompatActivity() {
                     gameSessionTitle
                         ?: "Game"
                 )
+
+                // B323: RESUME on the "Could not bring the game back" message (absent on every other start)
+                if (afterCode) putExtra(NativeStreamActivity.EXTRA_AFTER_CODE, true)
 
                 // D-BASE-P1: forward the diagnostic stale-output threshold
                 // when the launcher was itself started with one. Absent —
@@ -16799,7 +16802,8 @@ private fun requestGameStateAction(
                 .setMessage(text)
                 .setCancelable(false)
                 // RESUME starts the stream again (as the paused picture does; with no picture there is no such tile)
-                .setPositiveButton("RESUME") { _, _ -> if (gameSessionActive) openNativeGameStream() }
+                // B323: a clean start (the stream screen waits for the old stream's end) watched to a picture or the code
+                .setPositiveButton("RESUME") { _, _ -> if (gameSessionActive) openNativeGameStream(afterCode = true) }
                 .setNegativeButton("OK", null)
                 .show()
         }

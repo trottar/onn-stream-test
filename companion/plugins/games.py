@@ -103,6 +103,11 @@ _return_keyframe = None
 if (os.environ.get("PRIVYHUB_RETURN_KEYFRAME") or "").strip():
     import return_keyframe as _return_keyframe
 
+# B324: the pause that stuck, only with PRIVYHUB_CLIENT_PAUSE_EXIT set. Absent = today: nothing imported.
+_client_pause_exit = None
+if (os.environ.get("PRIVYHUB_CLIENT_PAUSE_EXIT") or "").strip():
+    import client_pause_exit as _client_pause_exit
+
 # B2: the fast input hold, only with PRIVYHUB_INPUT_HOLD set. Absent = today: nothing imported.
 _input_hold = None
 if (os.environ.get("PRIVYHUB_INPUT_HOLD") or "").strip():
@@ -397,6 +402,9 @@ class GamesPlugin:
         # B318: after B10's wire (a request it reads is passed on to B10's parser)
         if _return_keyframe is not None:
             _return_keyframe.wire(self._recovery, self._native_stream._session_io.controller, os.environ)
+        # B324: the client-reported pause's own exit and the stale report's hold
+        if _client_pause_exit is not None:
+            _client_pause_exit.wire(self._recovery, os.environ)
         # LAN-R2: the controller bridge feeds the rule's uplink term
         if _lan_bidir is not None:
             self._native_stream._session_io.controller.set_uplink_silences(_lan_bidir.UPLINK)

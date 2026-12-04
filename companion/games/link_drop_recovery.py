@@ -103,6 +103,8 @@ class LinkDropRecovery:
     _rewind_needs_loss: Any = None
     # B318: a returning client's fresh picture (return_keyframe.ReturnKeyframe; only PRIVYHUB_RETURN_KEYFRAME=1). None = today.
     _return_keyframe: Any = None
+    # B324: the pause that stuck (client_pause_exit.ClientPauseExit; only PRIVYHUB_CLIENT_PAUSE_EXIT=1). None = today.
+    _client_pause_exit: Any = None
 
     def __init__(
         self,
@@ -179,6 +181,10 @@ class LinkDropRecovery:
             "state": self._state,
         }
         record.update(fields)
+
+        # B324: every resume, whichever path made it (None = today)
+        if event == "resumed" and self._client_pause_exit is not None:
+            self._client_pause_exit.note_resumed(time.monotonic())
 
         path = self.log_path()
 
@@ -366,6 +372,10 @@ class LinkDropRecovery:
         age_ms: float,
     ) -> None:
         """The client posted native-stream-desync."""
+        # B324: a report of a silence the last resume already ended is held, not taken (None = today)
+        if self._client_pause_exit is not None and not self._client_pause_exit.take_report(
+                self, reason, float(age_ms), time.monotonic()):
+            return
         self._enter_recovery(
             trigger=f"client_{reason or 'desync'}",
             age_ms=float(age_ms),
@@ -390,6 +400,9 @@ class LinkDropRecovery:
         # B318: the returning client's picture age (None = today)
         if self._return_keyframe is not None:
             self._return_keyframe.note_heartbeat(record, now)
+        # B324: the client showing pictures again (None = today)
+        if self._client_pause_exit is not None:
+            self._client_pause_exit.note_heartbeat(record, now)
 
         with self._lock:
             self._last_heartbeat = dict(record)
@@ -811,6 +824,11 @@ class LinkDropRecovery:
                 self._client_present_since = None
 
             state_ms = (now - self._state_since) * 1000.0
+
+        # B324: a held report taken or dropped; a client-reported pause left once the client shows pictures (None = today)
+        if self._client_pause_exit is not None and state in (STATE_PLAYING, STATE_PAUSED_RECOVERING):
+            if self._client_pause_exit.tick(self, now):
+                return
 
         if state == STATE_PAUSED_RECOVERING:
             if state_ms >= GIVE_UP_MS:
