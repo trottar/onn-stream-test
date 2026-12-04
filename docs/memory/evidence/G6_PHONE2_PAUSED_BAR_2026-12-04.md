@@ -1,7 +1,7 @@
 ---
 memory_schema: 1
 as_of: 2026-12-04
-status: EVIDENCE — session G6, 2026-12-04 19:51Z– (G6-PHONE2_PAUSED_BAR_TASK.md, stage 1). On the handheld screen the menu's paused/resume bar stacks (status; the preview with RESUME PLAYING; SAVE · LOAD · (DISC) · END sharing the width) when its row does not fit; code and tests, 560 tests 0 failures, the onn's seven checks OK. No APK, no adb, no device touched, no hub change. Part 2 (the arm64 build) not yet. Nothing adopted; nothing committed by G6
+status: EVIDENCE — session G6, 2026-12-04 19:51Z– (G6-PHONE2_PAUSED_BAR_TASK.md, stage 1). On the handheld screen the menu's paused/resume bar stacks (status; the preview with RESUME PLAYING; SAVE · LOAD · (DISC) · END sharing the width) when its row does not fit; code and tests, 560 tests 0 failures, the onn's seven checks OK. No APK, no adb, no device touched, no hub change. Part 2 (20:07Z): 4253d8da / 405 built arm64-v8a, `be3c7917…`, not installed (the user's, by file). Nothing adopted; nothing committed by G6
 ---
 
 # G6-PHONE2 — the paused/resume bar on the phone (2026-12-04)
@@ -139,6 +139,45 @@ Predecessor and after sha256: `predecessor_sha256.txt` and `after_sha256.txt`.
 - **Not done in stage 1:** no APK, and no look on a device. Stage 2 builds arm64-v8a. The user's look at a paused game
   on the phone and on the tablet (three buttons, which now stacks too) is the runtime check.
 
-## Part 2 — the build (stage 2)
+## Part 2 — the build (stage 2, 2026-12-04 20:07–20:08Z)
 
-Not run yet.
+### Preflight
+
+- **HEAD** `4253d8da` (main), stage 1's commit, level with `origin/main`. Its four code files equal `after_sha256.txt`
+  (`sha256sum -c`: all OK). `git status --porcelain` was empty.
+- **The library:** `~/privyhub_toolchains/out/privyoverlay.aar` is `8e45a2be4ff51ee0939652bfb4cae51cb82dd9c9bfa48571771d6e586fb5b1a2`
+  = `AAR_PIN`.
+- **Running:** no game, no gradle. Two other Claude Code sessions were open but idle (no child process, a few CPU
+  ticks in 8 s). 20:07Z, outside 03:45–05:30Z.
+
+### The build
+
+- `bash ./gradlew --offline --no-daemon :app:assembleDebug -Pprivyhub.overlayAar=$HOME/privyhub_toolchains/out/privyoverlay.aar
+  -Pprivyhub.abi=arm64-v8a`, in the committed tree, with TMPDIR on the main disk: BUILD SUCCESSFUL in 18 s (38 tasks,
+  12 executed). The console and the figures are in `logs/g6_phone2_build_console.txt` and
+  `logs/g6_phone2_build_figures.txt` (git-ignored).
+- `git status --porcelain` was empty after the build, before this record was edited.
+
+| | |
+|---|---|
+| Path | `PrivyHub/app/build/g6_phone2_4253d8da/PrivyHub-4253d8da-arm64.apk` (git-ignored) |
+| sha256 | `be3c7917a80249ae6300475eec68eabf17ef120e037fa7f39c584842722ba362` |
+| Size | **18,501,319 bytes** (G6-PHONE1's `0af1b938…`: 18,494,411) |
+| versionName / versionCode | `4253d8da` / `405` (`aapt2 dump badging`; no "+dirty") |
+| native-code | `'arm64-v8a'` |
+| `lib/` | `lib/arm64-v8a/libgojni.so` 21,981,544 bytes, the only entry |
+
+### Install and the way back
+
+- **Install:** the user's, by file, over the existing app on the phone and the tablet; never uninstall. Not installed
+  at this writing; G6 touched no device.
+- **The way back:** G6-PHONE1's `0af1b938…` (1a7e7e9f / 403) cannot be reinstalled over 405 from a file (a lower
+  versionCode). So the way back is the next build, not a downgrade. On the bar itself, turning the handheld choice off
+  puts today's row back on the next banner update (part 1, item 3).
+- **Still to do:** the user's look at a paused game is the runtime check:
+  - on the phone upright: the status, then the preview with RESUME PLAYING, then SAVE · LOAD · END whole and on screen,
+    the catalog still below;
+  - on the tablet upright: three buttons now stack too (part 1: END was at 840 dp of 800); a multi-disc game keeps
+    B73's four-button row.
+  CURRENT.md is not edited; the install is recorded after it happens.
+- The onn keeps its pin. No adb, no install, no stream, no restart, no hub change, nothing fetched.
