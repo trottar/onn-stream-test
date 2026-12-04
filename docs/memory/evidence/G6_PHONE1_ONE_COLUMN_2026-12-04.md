@@ -1,7 +1,7 @@
 ---
 memory_schema: 1
 as_of: 2026-12-04
-status: EVIDENCE — session G6, 2026-12-04 18:30Z– (G6-PHONE1_ONE_COLUMN_TASK.md, stage 1). The handheld menu on the phone upright is one column, its top bar fits, and it stays clear of the system bars, only behind the handheld choice; code and tests, 554 tests 0 failures, the onn's six checks OK. No APK, no adb, no device touched, no hub change. Part 2 (the arm64 build) not yet. Nothing adopted; nothing committed by G6
+status: EVIDENCE — session G6, 2026-12-04 18:30Z– (G6-PHONE1_ONE_COLUMN_TASK.md, stage 1). The handheld menu on the phone upright is one column, its top bar fits, and it stays clear of the system bars, only behind the handheld choice; code and tests, 554 tests 0 failures, the onn's six checks OK. No APK, no adb, no device touched, no hub change. Part 2 (19:34Z): 1a7e7e9f / 403 built arm64-v8a, `0af1b938…`, not installed (the user's, by file). Nothing adopted; nothing committed by G6
 ---
 
 # G6-PHONE1 — the phone's upright menu: one column, nothing cut off (2026-12-04)
@@ -120,6 +120,43 @@ Files: `MainActivity.kt` (3 hunks, 33 lines added, 0 removed), `streaming/Handhe
 - Not done in stage 1: no APK, and no look on a device (a JVM test is not the screen). Stage 2 builds arm64-v8a. The
   user's look on the phone and the tablet is the runtime check.
 
-## Part 2 — the build (stage 2)
+## Part 2 — the build (stage 2, 2026-12-04 19:33–19:35Z)
 
-Not run yet.
+### Preflight
+
+- **HEAD** `1a7e7e9f` (main), stage 1's commit. Its four code files equal `after_sha256.txt` (`sha256sum -c`: all
+  OK). `git status --porcelain` was empty.
+- **The library:** `~/privyhub_toolchains/out/privyoverlay.aar` is `8e45a2be4ff51ee0939652bfb4cae51cb82dd9c9bfa48571771d6e586fb5b1a2`
+  = `AAR_PIN`.
+- **Running:** no game, no gradle. Session A's session was still open and idle, as in part 1. 19:33Z.
+
+### The build
+
+- `bash ./gradlew --offline --no-daemon :app:assembleDebug -Pprivyhub.overlayAar=$HOME/privyhub_toolchains/out/privyoverlay.aar
+  -Pprivyhub.abi=arm64-v8a`, in the committed tree: BUILD SUCCESSFUL in 19 s (38 tasks, 12 executed). The console
+  and the figures are in `logs/g6_phone1_build_console.txt` and `logs/g6_phone1_build_figures.txt` (git-ignored).
+- `git status --porcelain` was empty after the build, apart from this record.
+
+| | |
+|---|---|
+| Path | `PrivyHub/app/build/g6_phone1_1a7e7e9f/PrivyHub-1a7e7e9f-arm64.apk` (git-ignored) |
+| sha256 | `0af1b938ad88e3f33b0259845b4d6bd26c0d732f08d498612e759549a997dc41` |
+| Size | **18,494,411 bytes** (G6-ARM64's `58f40b36…`: 18,489,423) |
+| versionName / versionCode | `1a7e7e9f` / `403` (`aapt2 dump badging`; no "+dirty") |
+| native-code | `'arm64-v8a'` |
+| `lib/` | `lib/arm64-v8a/libgojni.so` 21,981,544 bytes, the only entry |
+
+### Install and the way back
+
+- **Install:** the user's, by file, over the existing app on the phone and the tablet; never uninstall. Not installed
+  at this writing; G6 touched no device. The phone's report `native_decoder_20261204_170805_030` (17:08Z) shows
+  `ac6df7cd` there.
+- **The way back:** G6-ARM64's `58f40b36…` (ac6df7cd / 400) cannot be reinstalled over 403 from a file (a lower
+  versionCode). So the way back is the next build, not a downgrade. On the menu itself, turning the handheld choice off
+  puts today's menu back (part 1, item 5).
+- **Still to do:** the user's look on the phone upright and on the tablet is the runtime check (one column, the four
+  buttons whole, nothing under the status or gesture bar; the tablet's two columns and bar unchanged). CURRENT.md is not
+  edited; the install is recorded after it happens.
+- **A note on part 1:** `git_status_at_start.txt` lists this task's own folder. It was written into that folder just
+  after the folder was made; the tree was otherwise clean.
+- The onn keeps its pin. No adb, no install, no stream, no restart, no hub change, nothing fetched.
