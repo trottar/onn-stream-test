@@ -35,7 +35,7 @@ CALLS = json.loads((HERE / "calls.json").read_text())
 # without it /diagnostics/vod-client is not served at all)
 FLAGS = {**b82.FLAGS, "PRIVYHUB_VOD_LOG": "1",
          # B332: the casts' calls are served only with their flag (the app makes them only when the hub says so)
-         "PRIVYHUB_CAST": "1"}
+         "PRIVYHUB_CAST": "1", "PRIVYHUB_SWITCH": "1"}   # B346: the switch's call is served only with its line
 
 SERVER_CHILD = r'''
 import json, os, socket, subprocess, sys, threading, time, types, urllib.request, urllib.error

@@ -56,6 +56,9 @@ open class NativeStreamActivity :
             "privyhub.after_code"
 
         // B333: the menu set this only when the hub has casts (absent: no watch, today's stream)
+        // B346: the hub has the switch: the cast watch reads every second (absent: today's 2 s)
+        const val EXTRA_CAST_SWITCH =
+            "privyhub.cast_switch"
         const val EXTRA_CAST_WATCH =
             "privyhub.cast_watch"
 
@@ -693,12 +696,13 @@ open class NativeStreamActivity :
     // B333: "Moved to …" / "… started another game": a notice newer than this screen closes it with those words.
     // One read every 2 s on its own thread while this screen is in front; only with EXTRA_CAST_WATCH (absent: none).
     private val castWatchOn: Boolean by lazy { intent.getBooleanExtra(EXTRA_CAST_WATCH, false) }
+    private val castWatchMs: Long by lazy { Cast.streamWatchMs(intent.getBooleanExtra(EXTRA_CAST_SWITCH, false)) }
     private val castOpenedAt = android.os.SystemClock.elapsedRealtime()
     @Volatile private var castWatchBusy = false
     private val castWatchTick = object : Runnable {
         override fun run() {
             if (isFinishing) return
-            uiHandler.postDelayed(this, Cast.STREAM_WATCH_MS)
+            uiHandler.postDelayed(this, castWatchMs)
             val host = intent.getStringExtra(EXTRA_COMPANION_HOST)?.trim().orEmpty()
             if (host.isBlank() || castWatchBusy) return
             castWatchBusy = true
@@ -731,7 +735,7 @@ open class NativeStreamActivity :
 
     override fun onResume() {
         super.onResume()
-        if (castWatchOn) { uiHandler.removeCallbacks(castWatchTick); uiHandler.postDelayed(castWatchTick, Cast.STREAM_WATCH_MS) }   // B333
+        if (castWatchOn) { uiHandler.removeCallbacks(castWatchTick); uiHandler.postDelayed(castWatchTick, castWatchMs) }   // B333
         if (sessionStarted) streamWifiLock?.acquire()
         // B326: the pad's motion unbuffered, only with debug.privyhub.pad_unbuffered=1 (false = today: nothing asked)
         if (padUnbuffered) padUnbufferedAsked = PadUnbuffered.apply(true, window.decorView, surfaceView)

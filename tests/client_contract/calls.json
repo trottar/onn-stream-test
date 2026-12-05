@@ -532,7 +532,8 @@
    "params": [
     "class",
     "menu",
-    "takes"
+    "takes",
+    "sw"
    ],
    "source": "literal",
    "files": [
@@ -544,7 +545,8 @@
    "path": "/plugins/games/cast-targets",
    "method": "POST",
    "params": [
-    "class"
+    "class",
+    "all"
    ],
    "source": "literal",
    "files": [
@@ -603,6 +605,16 @@
     "Cast.kt"
    ],
    "note": "B333: only with the hub's PRIVYHUB_CAST=1 (the app calls it only when the status carries cast)"
+  },
+  {
+   "path": "/plugins/games/cast-switch",
+   "method": "POST",
+   "params": [],
+   "source": "literal",
+   "files": [
+    "Cast.kt"
+   ],
+   "note": "B346: only with the hub's PRIVYHUB_SWITCH=1 under PRIVYHUB_CAST=1 (the app calls it only when the status carries cast.switch); sw on cast-poll and all on cast-targets likewise"
   },
   {
    "path": "/plugins/games/cast-status",

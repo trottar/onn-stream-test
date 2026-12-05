@@ -192,4 +192,55 @@ object Cast {
 
     /** A notice is shown on the menu once: its kind, request and words. */
     fun noticeKey(n: Notice): String = "${n.kind}|${n.request ?: ""}|${n.text}"
+
+    // ---- B346 (queue CX): switch between any devices; shown only when the hub's status says `cast.switch` ----------
+
+    const val SWITCH_HERE = "Switch here"
+    const val SWITCH_PATH = "/plugins/games/cast-switch"
+    const val TARGETS_ALL_PATH = "/plugins/games/cast-targets?all=1"
+    /** With the switch, the stream's watch reads every second: the device that loses a game is told inside about one. */
+    const val STREAM_WATCH_SWITCH_MS = 1_000L
+
+    /** A device the hub knows that cannot take a game now, and why in the hub's words. */
+    data class Unable(val id: String, val name: String, val cls: String, val reason: String, val text: String)
+
+    /** The hub's status carries `cast.switch` (PRIVYHUB_SWITCH=1 there): the new side shows; else today's app. */
+    fun switchOffered(castOffered: Boolean, hubHasSwitch: Boolean): Boolean = castOffered && hubHasSwitch
+
+    /** The poll says `sw=1` only when the hub has the switch (an older hub is never sent anything new). */
+    fun pollPath(deviceClass: String?, onMenu: Boolean, takes: Boolean, switchOn: Boolean): String =
+        pollPath(deviceClass, onMenu, takes) + (if (switchOn) "&sw=1" else "")
+
+    fun streamWatchMs(switchOn: Boolean): Long = if (switchOn) STREAM_WATCH_SWITCH_MS else STREAM_WATCH_MS
+
+    /** The menu's line, in the place it shows a running game, when another device owns it. */
+    fun playingOnLine(ownerName: String?): String =
+        "Playing on ${if (ownerName.isNullOrBlank()) "another device" else ownerName}"
+
+    /** With the switch: a game owned by another device shows Switch here where it shows Resume / Launch today. */
+    fun showsSwitchHere(switchOn: Boolean, active: Boolean, ownedHere: Boolean?): Boolean =
+        switchOn && active && ownedHere == false
+
+    private fun oneLabel(verb: String, targets: List<Target>): String = when {
+        targets.size == 1 && targets[0].cls == TV -> "$verb TV"
+        targets.size == 1 -> "$verb ${targets[0].name}"
+        else -> "$verb…"
+    }
+
+    /** With the switch the button is always there: one TV "Play on TV", one other "Play on <name>", else "Play on…". */
+    fun playOnLabel(targets: List<Target>): String = oneLabel("Play on", targets)
+
+    /** END's third button with the switch: "Move to TV", "Move to <name>" or "Move to…", always there. */
+    fun moveToLabel(targets: List<Target>): String = oneLabel("Move to", targets)
+
+    /** Pressed with nothing able to take a game: why, one line per paired device the hub knows. */
+    fun nobodyWords(unable: List<Unable>): String =
+        if (unable.isEmpty()) "No other device is paired with the hub."
+        else "No device can take this game now.\n" + unable.joinToString("\n") { it.text }
+
+    /** A refused call's words (the hub's own when it sent them). */
+    fun refusedWords(text: String?, ownerName: String?): String =
+        if (!text.isNullOrBlank()) text
+        else "This game is playing on ${if (ownerName.isNullOrBlank()) "another device" else ownerName}. " +
+            "Choose $SWITCH_HERE to play it on this device."
 }

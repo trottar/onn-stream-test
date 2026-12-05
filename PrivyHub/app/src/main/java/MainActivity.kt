@@ -714,14 +714,16 @@ class MainActivity : AppCompatActivity() {
         gameSessionPreview.setOnClickListener {
 
             if (gameSessionActive) {
-                openNativeGameStream()
+                // B346: another device's game, with the hub's switch: Switch here (else today's)
+                if (Cast.showsSwitchHere(castSwitch, true, castOwnedHere)) castSwitchHere() else openNativeGameStream()
             }
         }
 
         gameSessionPreviewLabel.setOnClickListener {
 
             if (gameSessionActive) {
-                openNativeGameStream()
+                // B346: another device's game, with the hub's switch: Switch here (else today's)
+                if (Cast.showsSwitchHere(castSwitch, true, castOwnedHere)) castSwitchHere() else openNativeGameStream()
             }
         }
 
@@ -729,7 +731,8 @@ class MainActivity : AppCompatActivity() {
         nowPlayingTitle.setOnClickListener {
 
             if (gameSessionActive) {
-                openNativeGameStream()
+                // B346: another device's game, with the hub's switch: Switch here (else today's)
+                if (Cast.showsSwitchHere(castSwitch, true, castOwnedHere)) castSwitchHere() else openNativeGameStream()
             }
         }
 
@@ -7334,7 +7337,9 @@ class MainActivity : AppCompatActivity() {
                 // B333: Play on TV's TVs (a handheld with the hub's casts; else none and today's page) and whose game
                 val castTargets =
                     if (kind != "game_session" && kind != "native_stream_host" && castOffered &&
-                        castDeviceClass == Cast.HANDHELD) castReadTargets(host, Cast.TV) else emptyList()
+                        (castSwitch || castDeviceClass == Cast.HANDHELD))
+                        (if (castSwitch) castReadAll(host) else castReadTargets(host, Cast.TV)) else emptyList()
+                val castShowPlayOn = castSwitch && kind != "game_session" && kind != "native_stream_host"
                 val castOwnedElsewhere =
                     json.optJSONObject("cast")?.let { !it.isNull("owned_here") && !it.optBoolean("owned_here") } == true
                 val castOwnerName =
@@ -7534,7 +7539,9 @@ class MainActivity : AppCompatActivity() {
                                             )
                                             ?: title
                                     // B333: another device is playing it: asked first (a move when taken)
-                                    if (castOwnedElsewhere) {
+                                    if (castOwnedElsewhere && castSwitch) {
+                                        castSwitchHere()                     // B346: one press, no question
+                                    } else if (castOwnedElsewhere) {
                                         castAskSameTitle(node.id, title, castOwnerName)
                                     } else {
                                         openNativeGameStream()
@@ -7578,7 +7585,13 @@ class MainActivity : AppCompatActivity() {
                             }
 
                             // B333: "Play on TV" beside Launch in Close's place (Back still closes); no TV: today's
-                            if (castTargets.isNotEmpty()) {
+                            if (castShowPlayOn) {
+                                // B346: always there with the switch; with nobody to take it, the reasons
+                                builder.setNegativeButton(Cast.playOnLabel(castTargets)) { _, _ ->
+                                    if (castTargets.isEmpty()) castSay(Cast.nobodyWords(castUnable))
+                                    else castChooseThen(castTargets) { target -> castSend(node.id, title, target, false) }
+                                }
+                            } else if (castTargets.isNotEmpty()) {
                                 builder.setNegativeButton(Cast.PLAY_ON_TV) { _, _ ->
                                     castChooseThen(castTargets) { target -> castSend(node.id, title, target, false) }
                                 }
@@ -9490,6 +9503,8 @@ class MainActivity : AppCompatActivity() {
 
                 // B333: the stream watches for "Moved to …" only with the hub's casts (absent: today)
                 if (castOffered) putExtra(NativeStreamActivity.EXTRA_CAST_WATCH, true)
+                // B346: with the hub's switch the watch reads every second (absent: today's 2 s)
+                if (castSwitch) putExtra(NativeStreamActivity.EXTRA_CAST_SWITCH, true)
 
                 // D-BASE-P1: forward the diagnostic stale-output threshold
                 // when the launcher was itself started with one. Absent —
@@ -14171,6 +14186,26 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
+        // B346: with the hub's switch, END on another device's game ends nothing: the words and Switch here
+        if (Cast.showsSwitchHere(castSwitch, true, castOwnedHere)) {
+            AlertDialog.Builder(this)
+                .setTitle("End Game")
+                .setMessage(Cast.refusedWords(null, castOwnerName))
+                .setPositiveButton(Cast.SWITCH_HERE) { _, _ -> castSwitchHere() }
+                .setNegativeButton("Cancel", null)
+                .show()
+            return
+        }
+        if (castSwitch) {
+            val host = getCompanionHost()
+            if (host.isNotBlank()) {
+                networkExecutor.execute {
+                    val targets = castReadAll(host)
+                    runOnUiThread { showGameEndDialogWith(targets, switchOn = true) }
+                }
+                return
+            }
+        }
         // B333: with the hub's casts, the devices it can move to are read first ("Move to …"); else today's dialog
         if (castOffered) {
             castWithTargets(Cast.moveClass(castDeviceClass)) { targets -> showGameEndDialogWith(targets) }
@@ -14182,11 +14217,12 @@ class MainActivity : AppCompatActivity() {
 
 
     private fun showGameEndDialogWith(
-        castTargets: List<Cast.Target>
+        castTargets: List<Cast.Target>,
+        switchOn: Boolean = false
     ) {
 
         val castMoveLabel =
-            Cast.moveLabel(castDeviceClass, castTargets)
+            if (switchOn) Cast.moveToLabel(castTargets) else Cast.moveLabel(castDeviceClass, castTargets)
 
         val builder = AlertDialog.Builder(this)
             .setTitle(
@@ -14213,7 +14249,10 @@ class MainActivity : AppCompatActivity() {
 
         // B333: "Move to TV" / "Move to <name>" in the third place (Back still cancels); none: today's Cancel
         if (castMoveLabel != null) {
-            builder.setNeutralButton(castMoveLabel) { _, _ -> castChooseThen(castTargets) { castMove(it) } }
+            builder.setNeutralButton(castMoveLabel) { _, _ ->
+                if (castTargets.isEmpty()) castSay(Cast.nobodyWords(castUnable))   // B346: why, per device
+                else castChooseThen(castTargets) { castMove(it) }
+            }
         } else {
             builder.setNeutralButton("Cancel", null)
         }
@@ -15936,7 +15975,10 @@ private fun requestGameStateAction(
             loadGamePausedFrame()
 
         gameSessionPreviewLabel.text =
-            if (gameSessionPaused) {
+            if (Cast.showsSwitchHere(castSwitch, true, castOwnedHere)) {
+                // B346: another device's game (with the hub's switch)
+                Cast.playingOnLine(castOwnerName) + "\n" + Cast.SWITCH_HERE.uppercase()
+            } else if (gameSessionPaused) {
                 "RESUME\nPLAYING"
             } else {
                 "GAME\nRUNNING"
@@ -17113,6 +17155,18 @@ private fun requestGameStateAction(
     @Volatile
     private var castOffered = false
 
+    // B346: the hub's status said `cast.switch` (PRIVYHUB_SWITCH=1 there); who owns the running game (null: nobody)
+    @Volatile
+    private var castSwitch = false
+    @Volatile
+    private var castOwnedHere: Boolean? = null
+    @Volatile
+    private var castOwnerName: String = ""
+    @Volatile
+    private var castLiveGameId: String = ""
+    @Volatile
+    private var castUnable: List<Cast.Unable> = emptyList()
+
     // B340: every start and stop of the menu's listener (Cast.MenuListener; touched on the main thread only)
     private val castMenu = Cast.MenuListener()
 
@@ -17152,6 +17206,10 @@ private fun requestGameStateAction(
         val c = json.optJSONObject("cast")
         val paired = c?.optBoolean("paired", false) == true
         castOffered = Cast.offered(c != null, paired)
+        castSwitch = Cast.switchOffered(castOffered, c?.has("switch") == true)   // B346 (absent: false, today's app)
+        castOwnedHere = if (c == null || c.isNull("owned_here")) null else c.optBoolean("owned_here")
+        castOwnerName = if (c == null || c.isNull("owner_name")) "" else c.optString("owner_name", "")
+        castLiveGameId = json.optJSONObject("game")?.optString("id", "").orEmpty()
         runOnUiThread {
             castApply(castMenu.onStatus(c != null, paired))   // B340: every status read says
             overlayStatusOk()   // B342
@@ -17190,7 +17248,7 @@ private fun requestGameStateAction(
         if (host.isBlank()) return
         castPollInFlight = true
         // on its menu = PrivyHub in front with no live TV or video playing in it
-        val path = Cast.pollPath(castDeviceClass, player == null, castTakes())
+        val path = Cast.pollPath(castDeviceClass, player == null, castTakes(), castSwitch)
         networkExecutor.execute {
             try {
                 val json = JSONObject(httpPost("http://$host:$CONTROL_PORT$path"))
@@ -17312,6 +17370,54 @@ private fun requestGameStateAction(
         castAskOwnership(o, onTake = {
             launchGameOnCompanion(gameId, title, castTakeOver = true, castForceOpen = true)
         }, onLeave = {})
+    }
+
+    /** B346: every paired device the hub knows, any class: those that can take a game, and why the others cannot
+     *  (kept in [castUnable] for the words). Runs on the network executor's thread. */
+    private fun castReadAll(host: String): List<Cast.Target> =
+        try {
+            val json = JSONObject(httpPost("http://$host:$CONTROL_PORT" + Cast.TARGETS_ALL_PATH))
+            val arr = json.optJSONArray("targets")
+            val un = json.optJSONArray("unable")
+            castUnable = (0 until (un?.length() ?: 0)).mapNotNull { i ->
+                un?.optJSONObject(i)?.let {
+                    Cast.Unable(it.optString("id"), it.optString("name", "a device"), it.optString("class"),
+                        it.optString("reason"), it.optString("text"))
+                }
+            }
+            (0 until (arr?.length() ?: 0)).mapNotNull { i ->
+                arr?.optJSONObject(i)?.let {
+                    Cast.Target(it.optString("id"), it.optString("name", "a device"), it.optString("class"))
+                }
+            }.filter { it.id.isNotEmpty() }
+        } catch (_: Exception) {
+            castUnable = emptyList()
+            emptyList()
+        }
+
+    /** B346: Switch here — one press, no question: the hub pauses and keeps the game, ends the other device's stream,
+     *  and this device joins the kept game (the move's own path: its stream resumes it when the picture is up). */
+    private fun castSwitchHere() {
+        val host = getCompanionHost()
+        if (host.isBlank()) return
+        val fallbackTitle = gameSessionTitle ?: "the game"
+        statusText.text = "Switching $fallbackTitle here…"
+        networkExecutor.execute {
+            try {
+                val json = JSONObject(httpPost("http://$host:$CONTROL_PORT" + Cast.SWITCH_PATH))
+                runOnUiThread {
+                    if (json.optBoolean("ok", false)) {
+                        val t = json.optString("title", fallbackTitle)
+                        gameSessionTitle = t
+                        launchGameOnCompanion(json.optString("game_id", castLiveGameId), t, castForceOpen = true)
+                    } else {
+                        castSay(json.optString("text", "The game couldn't be switched here."))
+                    }
+                }
+            } catch (_: Exception) {
+                runOnUiThread { castSay("The hub didn't answer. Try again.") }
+            }
+        }
     }
 
     /** Runs on the network executor's thread. */

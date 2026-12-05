@@ -7723,6 +7723,8 @@ class EmulatorManager:
             sess = self._ps2 if self._launch_kind == "pcsx2" else None
             if sess is None or sess.paused_by != "sigstop":
                 return None
+            if _ps2.ready_check_on() and sess.log_path is None:     # B348: the boot's line is read from its log
+                sess.log_path = _ps2.pcsx2_log_path(self.project_root)
             return sess.await_pine_pause()
 
     def _pcsx2_load_state(self, slot: int) -> dict[str, Any]:
@@ -7759,6 +7761,14 @@ class EmulatorManager:
                         raise EmulatorError("The game is still starting; play a moment, then load again")
             except _ps2.PS2Error as exc:
                 raise EmulatorError(str(exc)) from exc
+            # B348: the pause must really hold before the load (its check's resume press is a toggle); PCSX2 found
+            # running is paused first, or the load is refused in words (absent: today)
+            if _ps2.ready_check_on() and sess.status() == _ps2.PINE_RUNNING:
+                if not (sess._hotkey() and sess._await(_ps2.PINE_PAUSED)):
+                    sess.log(f"PS2 load: slot {normalized} held; PCSX2 was running and did not pause")
+                    raise EmulatorError(_ps2.NOT_READY)
+                sess.paused_by = "hotkey"
+                sess.log(f"PS2 load: slot {normalized}; PCSX2 was running: paused first")
             pre = sess.picture()
             offset = sess.log_size()
             result = sess.state_message(_ps2.MSG_LOAD_STATE, normalized)

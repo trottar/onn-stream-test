@@ -37,6 +37,12 @@ REASON = "client_stall"
 QUIET_S = 0.30              # no stall for this long while the stall owns the pause = stall_end lost
 DEFER_S = 0.06              # the hold's release waits this long for a stall (> one 50-ms stall interval)
 READY_AFTER_S = 20.0
+# B347 (queue CX): a stall describing a silence that began before the last resume is not a new pause inside this bound
+# after it. Only with PRIVYHUB_STALL_STALE=1; absent = today. From 2026-12-05 01:50:37Z: four stalls of one silence
+# (frame 1601, ages 483-648 ms) reached the worker 139-341 ms after its `stall_quiet` resume and each paused and resumed
+# the game 65 ms later; the client sends one every 50 ms, so a silence still going on is still stalling at 0.5 s.
+STALE_FLAG_ENV = "PRIVYHUB_STALL_STALE"
+STALE_BOUND_S = 0.5
 # B61: an N64 session's resume against a silent command port: after N64_SILENT_FAILS "did not respond" failures in a
 # row, one `command_port_silent` row, then one try per N64_BACKOFF_S (no storm). Other sessions: every try, as today.
 N64_SILENT_FAILS = 3
@@ -91,6 +97,10 @@ class StallSignal:
         self._sleep = sleep
         self._q: "queue.SimpleQueue[tuple]" = queue.SimpleQueue()
         self.last_stall_rx = 0.0
+        # B347: the bound on stale stalls after a resume (absent: None, today)
+        self._stale_on = (os.environ.get(STALE_FLAG_ENV) or "").strip() == "1"
+        self._resumed_at: float | None = None
+        self.stale_skips = 0
         self.stalls = 0
         self.ends = 0
         self._ready_until = 0.0
@@ -154,6 +164,14 @@ class StallSignal:
                     and self.recovery._stall_owner.on_stall(self.recovery, rx, age, gate, self.threshold_ms, frame)):
                 return
             if age < self.threshold_ms and not gate:
+                return
+            # B347: a silence that began before the last resume, inside the bound after it, is not a new pause
+            if (state == "PLAYING" and self._stale_on and self._resumed_at is not None
+                    and rx - age / 1000.0 < self._resumed_at
+                    and self._clock() - self._resumed_at < STALE_BOUND_S):
+                self.stale_skips += 1
+                self.recovery._log("stall_stale_skipped", client_frame=frame, age_ms=age, seq=seq,
+                                   since_resume_ms=int((self._clock() - self._resumed_at) * 1000.0))
                 return
             if state == "PLAYING":
                 self.recovery._enter_recovery(trigger=REASON, age_ms=float(age))
@@ -235,6 +253,8 @@ class StallSignal:
                 self._silent = None
             r._log("resumed", from_state="PAUSED_RECOVERING", recovering_ms=recovering_ms, restarts=r._restarts,
                    via=via, client_frame=frame, **extra)
+            if self._stale_on:
+                self._resumed_at = self._clock()          # B347
             return True
 
     def _n64_silent_failure(self, r: Any, via: str, error: str, rw: Any) -> None:

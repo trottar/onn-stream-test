@@ -142,6 +142,11 @@ if (os.environ.get("PRIVYHUB_STALL_RESUME") or "").strip() and _stall_signal is 
 _cast = None
 if (os.environ.get("PRIVYHUB_CAST") or "").strip() == "1":
     import cast as _cast
+# B346: switch between any devices and owner-only calls, only with PRIVYHUB_SWITCH=1 read under PRIVYHUB_CAST=1.
+# Absent = today: nothing imported or called.
+_switch = None
+if _cast is not None and (os.environ.get("PRIVYHUB_SWITCH") or "").strip() == "1":
+    import switch as _switch
 
 # LAN-R2: PRIVYHUB_LAN_LOSS_RULE=bidir -- the ladder's rule steps down when the link is bad in both directions (its
 # own uplink silences). The ladder's module global is set here, so adaptive_bitrate_live is untouched. Absent = today.
@@ -360,6 +365,9 @@ class GamesPlugin:
         self._recovery.enable_controller_exit(trigger_v2)
         # B332: the casts' broker, its rows in the recovery log (absent: none)
         self._cast_broker = _cast.CastBroker(self._recovery._log) if _cast is not None else None
+        # B346: the switch beside the broker (absent: none)
+        self._switch = (_switch.Switch(self._cast_broker, self._recovery._log)
+                        if _switch is not None and self._cast_broker is not None else None)
         # B20: the umbrella's read-back, beside each module's own config row
         # B21: the import-time apply's result (no second apply here); `reapply` [] = nothing new since
         if _link_recovery is not None:
@@ -3456,6 +3464,8 @@ class GamesPlugin:
             # B332: whether the live game is this device's (the app asks before Resume takes it; absent: today)
             if _cast is not None and getattr(self, "_cast_broker", None) is not None:
                 payload["cast"] = self._cast_broker.status_field(_cast.current_caller())
+                if _switch is not None and getattr(self, "_switch", None) is not None:   # B346 (absent: no key)
+                    payload["cast"]["switch"] = self._switch.status_field()
             return payload
 
         # B80: remember a PS2 title's patch toggles (read at its next launch)
@@ -3500,6 +3510,8 @@ class GamesPlugin:
             # B332: the app shows Play on TV / Move only when this is here (absent: today's status)
             if _cast is not None and getattr(self, "_cast_broker", None) is not None:
                 payload["cast"] = self._cast_broker.status_field(_cast.current_caller())
+                if _switch is not None and getattr(self, "_switch", None) is not None:   # B346 (absent: no key)
+                    payload["cast"]["switch"] = self._switch.status_field()
             return payload
 
 
@@ -3724,6 +3736,13 @@ class GamesPlugin:
             raw_query,
             keep_blank_values=False,
         )
+
+        # B346: Switch here, the target list with reasons, and the owner-only calls (PRIVYHUB_SWITCH=1; absent: today)
+        if _switch is not None and getattr(self, "_switch", None) is not None:
+            switched = self._switch.before_post(_cast.current_caller(), action, query, self._live_session,
+                                                self._cast_pause_keep_and_stop)
+            if switched is not None:
+                return switched
 
         # B131: the onn's SAVE / LOAD while a hub mini game is starting or playing: refused plainly, nothing sent
         if (_party_minigame is not None and action in ("save-state", "load-state")

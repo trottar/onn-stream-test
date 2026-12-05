@@ -115,6 +115,16 @@ PINE_LATE_S = 1.0
 # answers and its own pause hotkey holds, inside this bound (the 12-04 sitting: PINE answered ~13 s after the launch)
 PINE_READY_S = 20.0
 NOT_READY = "The game is still starting. Try again in a moment."
+# B348 (queue CX): a start's "paused" read before the game has booted is not a pause; a load finds PCSX2 running ->
+# it pauses it first or refuses in words. Only with PRIVYHUB_PS2_READY_CHECK=1; absent = today. 2026-12-05 02:13:36Z:
+# the start's wait read "paused" at its first poll (0.0 s, before "ELF Loading"), sent no press, PCSX2 ran on; the
+# load's resume press then paused it and the check saw a still picture ("The game did not resume from the save").
+READY_CHECK_ENV = "PRIVYHUB_PS2_READY_CHECK"
+
+
+def ready_check_on(environ=None) -> bool:
+    env = os.environ if environ is None else environ
+    return (env.get(READY_CHECK_ENV) or "").strip() == "1"
 
 # PCSX2's pad numbering: 1A = Pad1, 2A = Pad2, 1B-1D = Pad3-Pad5, 2B-2D = Pad6-Pad8
 MULTITAP_PORT1_PADS = (1, 3, 4, 5)
@@ -700,12 +710,19 @@ class Session:
         t0 = self.clock()
         self.kill(self.pid, signal.SIGCONT)
         self.paused_by = None
+        early = 0
         while True:
             st = self.status()
+            # B348: "paused" before this launch's game has booted is PCSX2 starting, not a pause (absent: today)
+            if (st == PINE_PAUSED and ready_check_on() and self.log_path is not None
+                    and not self.elf_started()):
+                early += 1
+                st = None
             if st == PINE_PAUSED or (st == PINE_RUNNING and self._hotkey() and self._await(PINE_PAUSED)):
                 self.paused_by = "hotkey"
                 self._pine_seen = True
-                self.log(f"PS2 pause: hotkey after the start's wait {self.clock() - t0:.1f}s")
+                self.log(f"PS2 pause: hotkey after the start's wait {self.clock() - t0:.1f}s"
+                         + (f" (paused reads before the game booted: {early})" if early else ""))
                 return True
             if self.clock() - t0 >= bound:
                 break
