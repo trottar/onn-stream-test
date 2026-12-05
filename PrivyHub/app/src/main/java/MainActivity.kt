@@ -715,7 +715,7 @@ class MainActivity : AppCompatActivity() {
 
             if (gameSessionActive) {
                 // B346: another device's game, with the hub's switch: Switch here (else today's)
-                if (Cast.showsSwitchHere(castSwitch, true, castOwnedHere)) castSwitchHere() else openNativeGameStream()
+                castTapBar()   // B359: Switch here, the moving words, or today's open
             }
         }
 
@@ -723,7 +723,7 @@ class MainActivity : AppCompatActivity() {
 
             if (gameSessionActive) {
                 // B346: another device's game, with the hub's switch: Switch here (else today's)
-                if (Cast.showsSwitchHere(castSwitch, true, castOwnedHere)) castSwitchHere() else openNativeGameStream()
+                castTapBar()   // B359: Switch here, the moving words, or today's open
             }
         }
 
@@ -732,7 +732,7 @@ class MainActivity : AppCompatActivity() {
 
             if (gameSessionActive) {
                 // B346: another device's game, with the hub's switch: Switch here (else today's)
-                if (Cast.showsSwitchHere(castSwitch, true, castOwnedHere)) castSwitchHere() else openNativeGameStream()
+                castTapBar()   // B359: Switch here, the moving words, or today's open
             }
         }
 
@@ -15994,21 +15994,17 @@ private fun requestGameStateAction(
             loadGamePausedFrame()
 
         castBarKey = castOwnerKey   // B356: the owner word this bar shows
-        gameSessionPreviewLabel.text =
-            if (Cast.showsSwitchHere(castSwitch, true, castOwnedHere)) {
-                // B346: another device's game (with the hub's switch)
-                Cast.playingOnLine(castOwnerName) + "\n" + Cast.SWITCH_HERE.uppercase()
-            } else if (gameSessionPaused) {
-                "RESUME\nPLAYING"
-            } else {
-                "GAME\nRUNNING"
-            }
+        // B346: another device's game shows "Playing on <name>" / SWITCH HERE; B359: with the in-flight hub, over the
+        // paused picture at once (before: hidden whenever a paused picture existed, and a switched game is paused)
+        val drawn = Cast.barDrawn(castSwitch, castInflight, castOwnedHere, castOwnerName, gameSessionPaused,
+            hasPausedFrame)
+        gameSessionPreviewLabel.text = drawn.label
 
         gameSessionPreviewLabel.visibility =
-            if (hasPausedFrame) {
-                View.GONE
-            } else {
+            if (drawn.labelShown) {
                 View.VISIBLE
+            } else {
+                View.GONE
             }
 
         gameSessionPreview.isEnabled =
@@ -17209,6 +17205,7 @@ private fun requestGameStateAction(
     // pressed switches; B357: the switch's answer carries the join (each only when the hub's status says so)
     @Volatile private var castInflight = false
     @Volatile private var castOneCall = false
+    @Volatile private var castMovingAwayTo: String? = null   // B359 (only with the in-flight hub)
     @Volatile private var castBarKey: String? = null
     @Volatile private var castLastStatus: JSONObject? = null
     private val castPressedSwitches = LinkedHashSet<String>()
@@ -17270,6 +17267,8 @@ private fun requestGameStateAction(
         val shown = if (moving != null) Cast.shownWithMoving(held, moving.optString("here"),
             moving.optString("to_name")) else held
         castOwnedHere = if (castSwitch) shown.ownedHere else ownedHereRaw   // without the switch: today's value
+        // B359: this device's game is going away (the moving word "away"): a tap only says so
+        castMovingAwayTo = Cast.movingAwayTo(castInflight, moving?.optString("here"), moving?.optString("to_name"))
         castOwnerName = if (castSwitch) shown.ownerName else ownerNameRaw
         castOwnerKey = shown.key
         runOnUiThread {
@@ -17487,9 +17486,27 @@ private fun requestGameStateAction(
 
     /** B346: Switch here — one press, no question: the hub pauses and keeps the game, ends the other device's stream,
      *  and this device joins the kept game (the move's own path: its stream resumes it when the picture is up). */
+    /** B359: a tap on the bar (the picture, its label, the title): Switch here, "It's moving to <name>", or open. */
+    private fun castTapBar() {
+        when (Cast.tapAction(castSwitch, castInflight, castOwnedHere, castMovingAwayTo)) {
+            Cast.Tap.MOVING_AWAY -> {
+                Log.i(TAG, "switch tap while moving away: words only")
+                castSay(Cast.movingAwayWords(castMovingAwayTo))
+            }
+            Cast.Tap.SWITCH_HERE -> castSwitchHere()
+            Cast.Tap.OPEN -> openNativeGameStream()
+        }
+    }
+
     private fun castSwitchHere() {
         val host = getCompanionHost()
         if (host.isBlank()) return
+        // B359: this device's own game is going away: never pressed (the hub would answer "moving")
+        val away = castMovingAwayTo
+        if (Cast.tapAction(castSwitch, castInflight, castOwnedHere, away) == Cast.Tap.MOVING_AWAY) {
+            castSay(Cast.movingAwayWords(away))
+            return
+        }
         // B352: one press, one join: a press while one switch is out (or its join still starting) is dropped
         if (!castJoin.press(android.os.SystemClock.uptimeMillis())) {
             Log.i(TAG, "switch press dropped: one is already out (dropped=${castJoin.dropped})")
@@ -17536,15 +17553,20 @@ private fun requestGameStateAction(
                         launchGameOnCompanion(json.optString("game_id", castLiveGameId), t, castForceOpen = true,
                             castJoinAnswer = if (Cast.usesJoinInAnswer(castOneCall, joinAnswer != null)) joinAnswer else null)
                     } else {
-                        when (json.optString("refused")) {
+                        val refused = json.optString("refused")
+                        Log.i(TAG, "switch refused reason=$refused")
+                        // B359: with the in-flight hub a refusal never opens a stream (the proof's 1.3-s stream screen)
+                        when (Cast.onSwitchRefused(castInflight, refused)) {
                             // B351: the bar was stale — the game is already this device's: open it
-                            "owned_here" -> openNativeGameStream(ownerChecked = true)
-                            // B351: the game ended meanwhile: the bar from the hub's word
-                            "no_game" -> {
-                                castSay(json.optString("text", "There's no game running to switch here."))
+                            Cast.Refusal.OPEN_STREAM -> openNativeGameStream(ownerChecked = true)
+                            // B351: the game ended meanwhile (B359: or is here after all): the bar from the hub's word
+                            Cast.Refusal.REDRAW -> {
+                                if (refused == "no_game") {
+                                    castSay(json.optString("text", "There's no game running to switch here."))
+                                }
                                 refreshGameSessionBanner()
                             }
-                            else -> castSay(json.optString("text", "The game couldn't be switched here."))
+                            Cast.Refusal.SAY -> castSay(json.optString("text", "The game couldn't be switched here."))
                         }
                     }
                 }

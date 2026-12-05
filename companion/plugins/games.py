@@ -3744,7 +3744,8 @@ class GamesPlugin:
                 # B356 / B357: used only under PRIVYHUB_SWITCH_INFLIGHT / _SAVE_ASIDE / _ONE_CALL (absent: unread)
                 discard_kept=self._emulator.discard_recovery_state, pause_and_stop=self._cast_pause_and_stop,
                 keep=self._emulator.save_recovery_state,
-                join=lambda who, gid: self._cast_join(who, gid, client_ip, owns_now=False))
+                # B361: the one call's join re-aims the running pads (no new pads, no 0.35-s wait)
+                join=lambda who, gid: self._cast_join(who, gid, client_ip, owns_now=False, reaim=True))
             if switched is not None:
                 return switched
 
@@ -4325,7 +4326,11 @@ class GamesPlugin:
             if guard_end:
                 self._recovery.session_ended()
                 self._adaptive_bitrate_session_ended()
-            game_status = self._emulator.status()
+            # B362: under PRIVYHUB_SWITCH_WARM a switch's device reads the pause's status while the kept save runs
+            # (the emulator's own status waits on its lock, which the save holds: B357's finding); else today's read
+            _warm_status = (self._switch.join_status(_cast.current_caller())
+                            if self._switch_warm() is not None else None)
+            game_status = _warm_status if _warm_status is not None else self._emulator.status()
             if not game_status.get("active", False):
                 raise RuntimeError("Launch a game before starting Native Video Alpha.")
             # B246: the quiet stop on the onn (PRIVYHUB_ONN_QUIET=1 and a non-empty local list; its own thread)
@@ -4396,6 +4401,13 @@ class GamesPlugin:
                         port=port,
                         managed_process_id=game_status.get("pid"),
                     )
+                elif self._switch_warm() is not None:
+                    # B362 (PRIVYHUB_SWITCH_WARM=1): a switch's held stream re-aimed at this device, else today's start
+                    _gs = game_status
+                    payload = self._switch_warm().start(
+                        self._native_stream, client_ip, port, _gs.get("pid"),
+                        fresh=lambda: self._native_stream.start(client_ip=client_ip, port=port,
+                                                                managed_process_id=_gs.get("pid")))
                 else:
                     payload = self._native_stream.start(
                         client_ip=client_ip,
@@ -4696,39 +4708,81 @@ class GamesPlugin:
     def _cast_pause_and_stop(self) -> dict[str, Any]:
         """B357 (PRIVYHUB_SWITCH_SAVE_ASIDE=1 only): a switch's pause and the stream down, the kept save left to run
         beside it (`switch.Switch._keep_aside`). Answers the status the pause left."""
+        t0 = time.monotonic()
         self._recovery.session_ended()
         self._adaptive_bitrate_session_ended()
+        t1 = time.monotonic()
         status = self._emulator.status()
         if status.get("active", False) and not status.get("paused", False):
             status = self._emulator.pause()
-        try:
-            self._native_stream.stop()
-        except Exception:
-            pass
+        t2 = time.monotonic()
+        # B360: the first device's stream down with B153's kill at once (before: SIGTERM and a wait — the old sound's
+        # capture ran out its 2-s wait in the 2.6-2.8-s cases). B362: under PRIVYHUB_SWITCH_WARM the stream is held
+        # (its packets stopped, the capture and encoder running) for the re-aim at the join.
+        warm = getattr(self._switch, "warm", None) if getattr(self, "_switch", None) is not None else None
+        held = False
+        if warm is not None:
+            held = warm.hold(self._native_stream, status)
+        if not held:
+            try:
+                try:
+                    self._native_stream.stop(fast=True)
+                except TypeError:                     # a stream object without B360's `fast` (a stand-in)
+                    self._native_stream.stop()
+            except Exception:
+                pass
+        t3 = time.monotonic()
+        if getattr(self, "_switch", None) is not None:   # the parts, on the switch's own `switch_paused` row
+            self._switch.pause_parts = {"ended_ms": int((t1 - t0) * 1000), "pause_ms": int((t2 - t1) * 1000),
+                                        "stop_ms": int((t3 - t2) * 1000), "stream": "held" if held else "stopped_fast"}
         return status
 
-    def _cast_join(self, caller: Any, game_id: str, client_ip: str, owns_now: bool) -> dict[str, Any]:
+    def _switch_warm(self) -> Any:
+        """B362: the warm stream's object, only with PRIVYHUB_SWITCH_WARM (and SAVE_ASIDE); else None (today)."""
+        if _switch is None or getattr(self, "_switch", None) is None:
+            return None
+        return getattr(self._switch, "warm", None)
+
+    def _cast_join(self, caller: Any, game_id: str, client_ip: str, owns_now: bool,
+                   reaim: bool = False) -> dict[str, Any]:
         """B336: a move's device "launching" the moved game joins the kept, paused game: its own pads for the
         controller, the paused handoff answered as a launch's, nothing started, restarted or loaded. Its stream start
-        and `native-stream-ready` then resume it (the move done there)."""
+        and `native-stream-ready` then resume it (the move done there). `reaim` (B361, the switch's one call only):
+        the running pads re-aimed at this device, and each part of the join timed (on the `switch_one_call` row)."""
+        t0 = time.monotonic()
         # B357: a switch whose kept save still runs answers from the pause's status (absent / no save running: today)
         aside = (self._switch.join_status(caller)
                  if _switch is not None and getattr(self, "_switch", None) is not None else None)
         status = aside if aside is not None else self._emulator.status()
         if not status.get("active", False):
             raise RuntimeError(_cast.GONE_WORDS)
+        t1 = time.monotonic()
+        reaimed = False
         try:
-            self._native_stream.ensure_game_controller(client_ip)
+            if reaim and hasattr(self._native_stream, "reaim_game_controller"):
+                pads = self._native_stream.reaim_game_controller(client_ip)
+                reaimed = bool(isinstance(pads, dict) and pads.get("reaimed"))
+            else:
+                self._native_stream.ensure_game_controller(client_ip)
         except Exception as exc:
             raise RuntimeError("The hub couldn't set up this device's controllers. Try again.") from exc
+        t2 = time.monotonic()
         if not status.get("paused", False) and aside is None:
             status = self._emulator.pause()
+        t3 = time.monotonic()
         if owns_now:                       # the same title taken over by the question's answer: this device's now
             self._cast_broker.on_launched(caller, game_id)
         self._recovery._log("cast", step="move_joined", from_class=self._cast_broker._cls(caller.client_id),
                             from_name=caller.name)
-        return {"ok": True, "plugin": self.PLUGIN_ID, "active": True, "paused": bool(status.get("paused", False)),
-                "game_session": status, "native_stream": self._native_stream.status(), "cast_joined": True}
+        answer = {"ok": True, "plugin": self.PLUGIN_ID, "active": True, "paused": bool(status.get("paused", False)),
+                  "game_session": status, "native_stream": self._native_stream.status(), "cast_joined": True}
+        if reaim and getattr(self, "_switch", None) is not None:   # the parts, on the `switch_one_call` row
+            t4 = time.monotonic()
+            self._switch.join_parts = {"status_ms": int((t1 - t0) * 1000), "pads_ms": int((t2 - t1) * 1000),
+                                       "pads": "reaimed" if reaimed else "new", "pause_ms": int((t3 - t2) * 1000),
+                                       "answer_ms": int((t4 - t3) * 1000),
+                                       "status_from": "pause" if aside is not None else "emulator"}
+        return answer
 
     def handle_decoder_session_log(
         self,

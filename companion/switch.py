@@ -100,6 +100,7 @@ SAVE_WAIT_S = 20.0          # a ready waits at most this long for the kept save 
 JOINED_WORDS = ("This device has already joined this switch. If the game doesn't show here, "
                 "it goes back to {from_name} with RESUME.")
 KEEP_FAILED_WORDS = "The hub couldn't keep the game to switch it. The game is paused here."
+MOVING_WORDS = "It's moving to {to_name}."   # B359: the first device's Switch here during its own switch away
 
 
 def _line(environ: Mapping[str, str] | None, name: str) -> bool:
@@ -117,6 +118,13 @@ def save_aside_enabled(environ: Mapping[str, str] | None = None) -> bool:
 
 def one_call_enabled(environ: Mapping[str, str] | None = None) -> bool:
     return _line(environ, ONE_CALL_ENV)
+
+
+WARM_ENV = "PRIVYHUB_SWITCH_WARM"    # B362 (switch_warm.py; imported only with this line and SAVE_ASIDE)
+
+
+def _warm_line(environ: Mapping[str, str] | None = None) -> bool:
+    return _line(environ, WARM_ENV)
 
 
 class _Aside:
@@ -142,6 +150,13 @@ class Switch:
         self.kept: dict[str, Any] = {}                # B356: moves whose kept save may still be on disk
         self.switches: set[str] = set()               # B356: the requests a Switch here opened (not a move's)
         self.aside: dict[str, _Aside] = {}            # B357: a kept save running beside its switch
+        self.pause_parts: dict[str, Any] = {}          # B360: the pause's parts (the games plugin fills them)
+        self.join_parts: dict[str, Any] = {}           # B361: the join's parts (the games plugin fills them)
+        # B362: the stream kept warm across a switch — PRIVYHUB_SWITCH_WARM=1, used only with SAVE_ASIDE (its pause)
+        self.warm = None
+        if self.save_aside and _warm_line(environ):
+            import switch_warm as _switch_warm
+            self.warm = _switch_warm.Warm(log)
 
     # ---- helpers -------------------------------------------------------------------------------------------------
 
@@ -167,6 +182,8 @@ class Switch:
             out["save_aside"] = 1
         if self.one_call:
             out["one_call"] = 1
+        if self.warm is not None:                               # B362: only with its line (and SAVE_ASIDE)
+            out["warm"] = 1
         return out
 
     # ---- B356: a switch in flight ----------------------------------------------------------------------------------
@@ -323,7 +340,8 @@ class Switch:
                pause_and_stop: Callable[[], Any] | None = None,
                keep: Callable[[], Any] | None = None,
                join: Callable[[Any, str], dict[str, Any]] | None = None) -> dict[str, Any]:
-        out = self._switch(caller, live, pause_keep_and_stop, pause_and_stop, keep)
+        t_in = time.monotonic()
+        out = self._switch(caller, live, pause_keep_and_stop, pause_and_stop, keep, t_in)
         # B357: the switch's answer carries the join (PRIVYHUB_SWITCH_ONE_CALL=1), outside the broker's lock
         if self.one_call and join is not None and out.get("ok") and out.get("move"):
             rid = str(out["move"])
@@ -334,7 +352,8 @@ class Switch:
                     self.joined.add(rid)
                 out = dict(out)
                 out["join"] = joined
-                self._row("switch_one_call", request=rid, ok=True, ms=int((time.monotonic() - t0) * 1000))
+                parts, self.join_parts = self.join_parts, {}     # B361: each part of the join
+                self._row("switch_one_call", request=rid, ok=True, ms=int((time.monotonic() - t0) * 1000), **parts)
             except Exception as exc:
                 out = dict(out)
                 out["join_error"] = str(exc)[:200]
@@ -344,7 +363,7 @@ class Switch:
     def _switch(self, caller: Any, live: dict[str, Any] | None,
                 pause_keep_and_stop: Callable[[], Any],
                 pause_and_stop: Callable[[], Any] | None,
-                keep: Callable[[], Any] | None) -> dict[str, Any]:
+                keep: Callable[[], Any] | None, t_in: float | None = None) -> dict[str, Any]:
         b = self.b
         with b._lock:
             if not caller.paired:
@@ -361,6 +380,12 @@ class Switch:
 
             if not live or not live.get("game_id") or owner is None:
                 return refuse("no_game", "There's no game running to switch to this device.")
+            # B359 (PRIVYHUB_SWITCH_INFLIGHT only): the first device's own game is going away; the hub still holds it
+            # as the owner until the other's picture, so before this it answered "owned_here" and the app opened a
+            # stream (the fast proof's 5). It answers with the moving words instead (absent: today's order)
+            away = self._moving_away(caller) if self.inflight else None
+            if away is not None:
+                return refuse("moving", MOVING_WORDS.format(to_name=away.to_name or "another device"))
             if owner.client_id == caller.client_id:
                 return refuse("owned_here", "This game is already playing here.")
             busy = next((r for r in b._requests.values() if r.kind == "move" and r.closed_at is None), None)
@@ -368,32 +393,70 @@ class Switch:
                 return refuse("busy", f"The game is moving to {busy.to_name or 'another device'}. "
                                       "Try again in a moment.")
             aside = self.save_aside and pause_and_stop is not None and keep is not None   # B357
-            try:
-                kept = (pause_and_stop() if aside else pause_keep_and_stop())   # B357: the save beside, below
-            except Exception as exc:
-                self._row("switch_refused", reason="pause_failed", **base)
-                return {"ok": False, "plugin": "games", "refused": "pause_failed",
-                        "text": f"The hub couldn't pause the game to switch it. It's still on {owner.name}.",
-                        "detail": str(exc)[:200]}
-            req = _cast._Request(secrets.token_hex(6), "move", owner.client_id, owner.name, owner.cls,
-                                 caller.client_id, caller.name, b._cls(caller.client_id), str(live.get("game_id")),
-                                 str(live.get("title") or "the game"), b._clock())
-            req.state = "picked"            # the caller is the one asking: no pickup to wait for
-            req.picked_at = b._clock()
-            b._requests[req.id] = req
-            b._notice(owner.client_id, "moved", f"Moved to {caller.label()}", req.id)
             if aside:
-                self._row("switch_started", request=req.id, kept="aside", **base)
-                self._keep_aside(req, keep, kept if isinstance(kept, dict) else None)
-            else:
-                self._row("switch_started", request=req.id, kept=bool(kept), **base)
-            if self.inflight:                                    # B356
-                self.switches.add(req.id)
-                if kept or aside:
+                # B360: the notice first — the first device's screen closes on it — then the pause and the stream's
+                # stop, outside the broker's lock (below). Before, they ran here under the lock and the notice waited
+                # for them: 0.9-1.4 s, and 2.6-2.8 s when the old sound's capture ran out its 2-s stop wait (B153's
+                # cause: `native_session_io.py` `_stop_linux_locked`, `_kill_process` → SIGTERM, wait 2 s, SIGKILL)
+                req = self._open_request(caller, owner, live)
+                b._notice(owner.client_id, "moved", f"Moved to {caller.label()}", req.id)
+                self._row("switch_started", request=req.id, kept="aside", told="first",
+                          told_ms=int((time.monotonic() - t_in) * 1000) if t_in is not None else None, **base)
+                if self.inflight:                                    # B356
+                    self.switches.add(req.id)
                     self.kept[req.id] = req
-            return {"ok": True, "plugin": "games", "switch": req.id, "move": req.id, "state": "picked",
-                    "game_id": req.game_id, "title": req.title, "bound_s": _cast.MOVE_S,
-                    "text": f"Switching {req.title} here…"}
+            else:
+                try:
+                    kept = pause_keep_and_stop()
+                except Exception as exc:
+                    self._row("switch_refused", reason="pause_failed", **base)
+                    return {"ok": False, "plugin": "games", "refused": "pause_failed",
+                            "text": f"The hub couldn't pause the game to switch it. It's still on {owner.name}.",
+                            "detail": str(exc)[:200]}
+                req = self._open_request(caller, owner, live)
+                b._notice(owner.client_id, "moved", f"Moved to {caller.label()}", req.id)
+                self._row("switch_started", request=req.id, kept=bool(kept), **base)
+                if self.inflight:                                    # B356
+                    self.switches.add(req.id)
+                    if kept:
+                        self.kept[req.id] = req
+                return self._answer(req)
+        # B360: the pause and the first device's stream down, the broker's lock not held (polls and the notice answered
+        # meanwhile); a failed pause gives the game back to the first device with words, as before it refused
+        t0 = time.monotonic()
+        try:
+            kept = pause_and_stop()
+        except Exception as exc:
+            words = f"The hub couldn't pause the game to switch it. It's still on {owner.name}."
+            with b._lock:
+                if req.closed_at is None:
+                    b._close(req, "failed", words)
+                    b._notice(req.from_id, "move_failed", words, req.id, resume=True)
+                self.kept.pop(req.id, None)
+            self._row("switch_refused", reason="pause_failed", request=req.id, **base)
+            return {"ok": False, "plugin": "games", "refused": "pause_failed", "text": words,
+                    "detail": str(exc)[:200]}
+        parts, self.pause_parts = self.pause_parts, {}
+        self._row("switch_paused", request=req.id, ms=int((time.monotonic() - t0) * 1000), **parts)
+        self._keep_aside(req, keep, kept if isinstance(kept, dict) else None)
+        return self._answer(req)
+
+    def _open_request(self, caller: Any, owner: Any, live: dict[str, Any]) -> Any:
+        """The switch's move, opened already picked up (the caller is the one asking). Under the broker's lock."""
+        b = self.b
+        req = _cast._Request(secrets.token_hex(6), "move", owner.client_id, owner.name, owner.cls,
+                             caller.client_id, caller.name, b._cls(caller.client_id), str(live.get("game_id")),
+                             str(live.get("title") or "the game"), b._clock())
+        req.state = "picked"
+        req.picked_at = b._clock()
+        b._requests[req.id] = req
+        return req
+
+    @staticmethod
+    def _answer(req: Any) -> dict[str, Any]:
+        return {"ok": True, "plugin": "games", "switch": req.id, "move": req.id, "state": "picked",
+                "game_id": req.game_id, "title": req.title, "bound_s": _cast.MOVE_S,
+                "text": f"Switching {req.title} here…"}
 
     # ---- B357: the kept save beside the switch ----------------------------------------------------------------------
 

@@ -550,6 +550,18 @@ class NativeStreamManager:
         except Exception as exc:
             raise NativeStreamError(f"Unable to start persistent game controller: {exc}") from exc
 
+    def reaim_game_controller(self, client_ip: str) -> dict[str, Any]:
+        """B361: the running pads re-aimed at another device (no new pads, no wait); else today's
+        `ensure_game_controller`."""
+        client_ip = self._validated_ipv4(client_ip)
+        try:
+            out = self._session_io.controller.reaim(client_ip=client_ip, port=self.INPUT_PORT)
+        except Exception:
+            out = None
+        if out is not None:
+            return out
+        return self.ensure_game_controller(client_ip)
+
     def end_game_session(self) -> dict[str, Any]:
         with self._lock:
             self._stop_locked()
@@ -2768,12 +2780,14 @@ class NativeStreamManager:
                     + type(exc).__name__ + ": " + str(exc)
                 ) from exc
 
-    def stop(self) -> dict[str, Any]:
+    def stop(self, fast: bool = False) -> dict[str, Any]:
+        """`fast` (B360, a switch's stop under PRIVYHUB_SWITCH_SAVE_ASIDE only): B153's kill at once — the old sound's
+        capture and the encoder SIGKILLed, not SIGTERMed and waited. Every other caller: today's stop."""
         try:
             host_resource_sampling.stop()
         except Exception:
             pass
 
         with self._lock:
-            self._stop_locked()
+            self._stop_locked(fast=fast) if fast else self._stop_locked()
             return self.status()

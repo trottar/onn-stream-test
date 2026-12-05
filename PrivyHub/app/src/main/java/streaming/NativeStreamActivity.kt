@@ -1119,6 +1119,10 @@ open class NativeStreamActivity :
                         response
                     )
 
+                // B363: the hub's own word that this stream was re-aimed, not started (absent: false, today's gate)
+                castStartWarm = Cast.startWasWarm(if (json.has("warm")) json.optBoolean("warm", false) else null)
+                if (castStartWarm) Log.i(OverlayRuntime.TAG, "switch warm start: the join's gate at ${Cast.READY_TICKS_WARM} ticks")
+
                 // B22: the host's fast restart, armed only by its key at a guarded start (null = today)
                 if (restart != null) {
                     json.optJSONObject(RestartFastHint.KEY)?.let { k ->
@@ -4201,7 +4205,9 @@ open class NativeStreamActivity :
         // B357: a join (a move's or a switch's stream, EXTRA_CAST_MOVE) resumes after the recovery's three clean ticks;
         // debug.privyhub.join_gate=0 = six, as a fresh start keeps (and as every stream before)
         if (!recoveryActive && castJoinGate) {
-            return Cast.readyCleanTicks(recovery = false, join = true, gateOn = true)
+            // B363: a warm join (the hub's start answer said `warm`) resumes after two; debug.privyhub.warm_gate=0 = three
+            return Cast.readyCleanTicks(recovery = false, join = true, gateOn = true, warm = castStartWarm,
+                warmGateOn = castWarmGate)
         }
         return if (recoveryActive) {
             RECOVERY_CLEAN_TICKS
@@ -4209,6 +4215,10 @@ open class NativeStreamActivity :
             STABILIZATION_CLEAN_TICKS
         }
     }
+
+    // B363: the hub's answer to this stream's start said `warm` (only a hub with PRIVYHUB_SWITCH_WARM sends it)
+    @Volatile private var castStartWarm = false
+    private val castWarmGate: Boolean by lazy { Cast.warmGateFromSystem() }
 
     // B357: read once: this stream is a join and the property does not turn the join's gate off
     private val castJoinGate: Boolean by lazy {

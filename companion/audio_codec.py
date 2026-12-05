@@ -268,23 +268,26 @@ def run_opus_sender(streamer: Any, session: OpusSession, client_ip: str, client_
             session.payload_bytes += len(packet)
             datagram = header.pack(b"PHA1", PHA_VERSION_OPUS, CHANNELS, sequence, sample_timestamp,
                                    frame_samples) + packet
-            try:
-                sock.sendto(datagram, target)
-                now_ns = time.perf_counter_ns()
-                if streamer._linux_last_send_ns > 0:
-                    streamer._linux_send_intervals_ns.append(now_ns - streamer._linux_last_send_ns)
-                streamer._linux_last_send_ns = now_ns
-                streamer._linux_packets_sent += 1
-            except (BlockingIOError, OSError):
-                streamer._linux_send_errors += 1
-            if copies >= 2:
-                history.append(datagram)
-                if len(history) > offset:
-                    try:
-                        sock.sendto(history[0], target)
-                        streamer._linux_duplicates_sent += 1
-                    except (BlockingIOError, OSError):
-                        streamer._linux_duplicate_send_errors += 1
+            # B362 (PRIVYHUB_SWITCH_WARM only): held = nothing sent; re-aimed = the joining device (absent: today's)
+            dest = getattr(streamer, "_warm_target", None) or target
+            if not getattr(streamer, "_warm_held", False):
+                try:
+                    sock.sendto(datagram, dest)
+                    now_ns = time.perf_counter_ns()
+                    if streamer._linux_last_send_ns > 0:
+                        streamer._linux_send_intervals_ns.append(now_ns - streamer._linux_last_send_ns)
+                    streamer._linux_last_send_ns = now_ns
+                    streamer._linux_packets_sent += 1
+                except (BlockingIOError, OSError):
+                    streamer._linux_send_errors += 1
+                if copies >= 2:
+                    history.append(datagram)
+                    if len(history) > offset:
+                        try:
+                            sock.sendto(history[0], dest)
+                            streamer._linux_duplicates_sent += 1
+                        except (BlockingIOError, OSError):
+                            streamer._linux_duplicate_send_errors += 1
             sequence = (sequence + 1) & 0xFFFF
             sample_timestamp = (sample_timestamp + frame_samples) & 0xFFFFFFFF
     finally:

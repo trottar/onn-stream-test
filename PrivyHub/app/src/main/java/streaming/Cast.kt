@@ -470,4 +470,84 @@ object Cast {
         } catch (_: Throwable) {
             true
         }
+
+    // ---- B359 (queue DA): what kept the in-flight line out; shown only when the hub says `inflight` ------------------
+
+    /** The bar as drawn: the label's words, whether the label is on screen, whether the paused picture is. */
+    data class BarDrawn(val label: String, val labelShown: Boolean, val pictureShown: Boolean)
+
+    /**
+     * The bar's drawn state. Today the label is hidden whenever a paused picture exists — and a game being switched is
+     * paused until the other device resumes it, so "Playing on <name>" / SWITCH HERE stayed hidden 4.4-4.7 s (the fast
+     * proof's 1/3). With the in-flight hub, a game owned elsewhere shows the label at once, over the picture (the
+     * label's own dim backing). Without it: today's drawing, unchanged.
+     */
+    fun barDrawn(switchOn: Boolean, inflight: Boolean, ownedHere: Boolean?, ownerName: String?, paused: Boolean,
+                 hasPausedFrame: Boolean): BarDrawn {
+        val elsewhere = showsSwitchHere(switchOn, true, ownedHere)
+        val label = when {
+            elsewhere -> playingOnLine(ownerName) + "\n" + SWITCH_HERE.uppercase()
+            paused -> "RESUME\nPLAYING"
+            else -> "GAME\nRUNNING"
+        }
+        val shown = if (inflight && elsewhere) true else !hasPausedFrame
+        return BarDrawn(label, shown, hasPausedFrame)
+    }
+
+    /** What a tap on the bar (the picture, its label, the title) does. */
+    enum class Tap { OPEN, SWITCH_HERE, MOVING_AWAY }
+
+    /** The status's moving word "away" (this device's game is going to another): the tap only says so — never a
+     *  Switch here (the hub would refuse it) and never a stream (the fast proof's 5: a 1.3-s stream screen). */
+    fun tapAction(switchOn: Boolean, inflight: Boolean, ownedHere: Boolean?, movingAwayTo: String?): Tap = when {
+        inflight && movingAwayTo != null -> Tap.MOVING_AWAY
+        showsSwitchHere(switchOn, true, ownedHere) -> Tap.SWITCH_HERE
+        else -> Tap.OPEN
+    }
+
+    fun movingAwayWords(toName: String?): String =
+        "It's moving to ${if (toName.isNullOrBlank()) "another device" else toName}."
+
+    /** The status's moving word for this device: the other's name when this device's game is going away, else null. */
+    fun movingAwayTo(inflight: Boolean, here: String?, toName: String?): String? =
+        if (inflight && here == "away") (toName?.ifBlank { null } ?: "another device") else null
+
+    /** What the app does with Switch here's refusal. With the in-flight hub a refusal never opens a stream: "moving"
+     *  shows the hub's words; "owned_here" re-reads the owner and redraws the bar (the user taps again). Without it:
+     *  today's (B351: "owned_here" opens the stream). */
+    enum class Refusal { OPEN_STREAM, REDRAW, SAY }
+
+    fun onSwitchRefused(inflight: Boolean, refused: String?): Refusal = when {
+        refused == "owned_here" && !inflight -> Refusal.OPEN_STREAM
+        refused == "owned_here" || refused == "no_game" -> Refusal.REDRAW
+        else -> Refusal.SAY
+    }
+
+    // ---- B363 (queue DA): the gate on a warm join; only when the hub's answer to this stream's start says warm -------
+
+    /** On a warm join (the hub's PRIVYHUB_SWITCH_WARM: the stream re-aimed, never stopped; the game was on screen a
+     *  moment ago) the game resumes at the first decoded frame plus two clean ticks. `debug.privyhub.warm_gate=0` puts
+     *  it back to the join's three; a fresh start keeps six; a join that fell back to a fresh start keeps three. */
+    const val WARM_GATE_PROPERTY = "debug.privyhub.warm_gate"
+    const val READY_TICKS_WARM = 2
+
+    fun warmGateOn(property: String?): Boolean = property?.trim() != "0"
+
+    /** The hub's answer to this stream's start: `warm: true` (a key only a hub with the warm line sends). */
+    fun startWasWarm(answerWarm: Boolean?): Boolean = answerWarm == true
+
+    fun readyCleanTicks(recovery: Boolean, join: Boolean, gateOn: Boolean, warm: Boolean, warmGateOn: Boolean): Int =
+        when {
+            recovery -> READY_TICKS_JOIN
+            join && gateOn && warm && warmGateOn -> READY_TICKS_WARM
+            else -> readyCleanTicks(recovery, join, gateOn)
+        }
+
+    fun warmGateFromSystem(): Boolean =
+        try {
+            val get = Class.forName("android.os.SystemProperties").getMethod("get", String::class.java)
+            warmGateOn(get.invoke(null, WARM_GATE_PROPERTY) as? String)
+        } catch (_: Throwable) {
+            true
+        }
 }

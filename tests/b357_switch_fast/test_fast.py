@@ -126,7 +126,8 @@ class SaveAside(unittest.TestCase):
         rd = r.ready(TAB)
         self.assertEqual(rd["cast_move"]["state"], "done")
         self.assertEqual(slow.order, ["save_started", "save_ended", "resumed"])
-        self.assertEqual(steps(r), ["switch_started", "switch_kept", "switch_resume_waited"])
+        # B360 (queue DA): the pause's own row after the notice
+        self.assertEqual(steps(r), ["switch_started", "switch_paused", "switch_kept", "switch_resume_waited"])
         self.assertFalse(r.emu.recovery)                        # discarded at the picture, as tonight
 
     def test_never_resumed_before_the_save_ends(self):
@@ -229,7 +230,8 @@ class AllThree(unittest.TestCase):
         self.assertEqual(r.ready(TAB)["cast_move"]["state"], "done")
         self.assertEqual(slow.order, ["save_started", "save_ended", "resumed"])
         self.assertEqual(steps(r)[0], "switch_started")
-        self.assertEqual(set(steps(r)), {"switch_started", "switch_one_call", "switch_kept", "switch_resume_waited"})
+        self.assertEqual(set(steps(r)), {"switch_started", "switch_paused", "switch_one_call", "switch_kept",
+                                         "switch_resume_waited"})   # B360: switch_paused
         self.assertFalse(r.emu.recovery)
 
     def test_dont_save_after_a_failed_switch_drops_the_save_made_beside(self):

@@ -58,6 +58,7 @@ object BuildIdentity {
         "debug.privyhub.surface_hold",
         "debug.privyhub.test_control_port",   // B320: the emulator's proof only
         "debug.privyhub.vod_retry",
+        "debug.privyhub.warm_gate",   // B363: a warm join's ready gate at two clean ticks (0 = three, the join's)
         "debug.privyhub.wifi_lock",
     )
 

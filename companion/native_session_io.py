@@ -124,6 +124,8 @@ class NativeAudioStreamer:
         self._target_pid: int | None = None
         self._client_ip: str | None = None
         self._client_port: int | None = None
+        self._warm_held = False                                 # B362: a switch's hold (absent: never set)
+        self._warm_target: tuple[str, int] | None = None        # B362: the re-aimed destination (None: today's)
         self._timing_path: Path | None = None
         self._last_status: dict[str, Any] = {}
 
@@ -581,48 +583,46 @@ class NativeAudioStreamer:
                     self.LINUX_FRAMES_PER_PACKET,
                 ) + payload
 
-                try:
-                    sock.sendto(
-                        datagram,
-                        (
-                            client_ip,
-                            int(client_port),
-                        ),
-                    )
-                    now_ns = time.perf_counter_ns()
-
-                    if self._linux_last_send_ns > 0:
-                        self._linux_send_intervals_ns.append(
-                            now_ns
-                            - self._linux_last_send_ns
+                # B362 (PRIVYHUB_SWITCH_WARM only): a switch holds the sound (nothing sent) and re-aims it at the
+                # joining device; absent: `_warm_held` False, `_warm_target` None — today's destination, every tick
+                dest = self._warm_target or (client_ip, int(client_port))
+                if not self._warm_held:
+                    try:
+                        sock.sendto(
+                            datagram,
+                            dest,
                         )
+                        now_ns = time.perf_counter_ns()
 
-                    self._linux_last_send_ns = now_ns
-                    self._linux_packets_sent += 1
-                    if trace is not None and now_ns >= trace_from_ns:
-                        trace = self._linux_send_trace(trace, trace_path, trace_to_ns, now_ns, "o")
-                except (BlockingIOError, OSError):
-                    self._linux_send_errors += 1
-
-                # D-BASE-P10: original first, then the copy of n - offset.
-                if copies >= 2:
-                    history.append(datagram)
-                    if len(history) > offset:
-                        try:
-                            sock.sendto(
-                                history[0],
-                                (
-                                    client_ip,
-                                    int(client_port),
-                                ),
+                        if self._linux_last_send_ns > 0:
+                            self._linux_send_intervals_ns.append(
+                                now_ns
+                                - self._linux_last_send_ns
                             )
-                            self._linux_duplicates_sent += 1
-                            if trace is not None and now_ns >= trace_from_ns:
-                                trace = self._linux_send_trace(
-                                    trace, trace_path, trace_to_ns, time.perf_counter_ns(), "d"
+
+                        self._linux_last_send_ns = now_ns
+                        self._linux_packets_sent += 1
+                        if trace is not None and now_ns >= trace_from_ns:
+                            trace = self._linux_send_trace(trace, trace_path, trace_to_ns, now_ns, "o")
+                    except (BlockingIOError, OSError):
+                        self._linux_send_errors += 1
+
+                    # D-BASE-P10: original first, then the copy of n - offset.
+                    if copies >= 2:
+                        history.append(datagram)
+                        if len(history) > offset:
+                            try:
+                                sock.sendto(
+                                    history[0],
+                                    dest,
                                 )
-                        except (BlockingIOError, OSError):
-                            self._linux_duplicate_send_errors += 1
+                                self._linux_duplicates_sent += 1
+                                if trace is not None and now_ns >= trace_from_ns:
+                                    trace = self._linux_send_trace(
+                                        trace, trace_path, trace_to_ns, time.perf_counter_ns(), "d"
+                                    )
+                            except (BlockingIOError, OSError):
+                                self._linux_duplicate_send_errors += 1
 
                 sequence = (
                     sequence + 1
@@ -998,6 +998,8 @@ class NativeAudioStreamer:
         self._audio_start = self._audio_start_counters(process_id)   # B143: (0, 0) unless a planned switch armed it
         self._client_ip = client_ip
         self._client_port = int(client_port)
+        self._warm_held = False            # B362: a fresh sound goes to its own device (never left held or re-aimed)
+        self._warm_target = None
         self._linux_stop_event.clear()
         self._linux_ready = False
         self._linux_packets_sent = 0
@@ -2164,6 +2166,39 @@ class NativeControllerBridge:
         result = self.start(client_ip=client_ip, port=port)
         time.sleep(0.35)
         return result
+
+    def reaim(
+        self,
+        client_ip: str,
+        port: int,
+    ) -> dict[str, Any] | None:
+        """B361 (a switch's join under PRIVYHUB_SWITCH_ONE_CALL only): the running pads and their socket re-aimed at
+        the joining device — its packets accepted, the first device's refused from now — the four pads neutral. None
+        = not running on this port (the caller does today's `ensure_started`: four new pads and the 0.35-s wait).
+        Before, a join from another device closed the four pads and made four new ones (each waits for udev to set
+        its node's permissions, up to 2 s, in python-evdev's `_find_device_linux`), then slept 0.35 s."""
+        active = bool(
+            self._running.is_set()
+            and self._socket is not None
+            and len(self._gamepads) == self.MAX_PLAYERS
+        )
+        if not active or self._port != int(port):
+            return None
+        self._client_ip = client_ip            # the old device's packets are refused from this assignment on
+        self._last_sequence = None
+        self._last_packet_at = [0.0 for _ in range(self.MAX_PLAYERS)]
+        self._last_any_packet_at = 0.0
+        self._silence_reported = False
+        self._gap_open = None
+        with self._meta_lock:
+            self._forced_buttons = [0 for _ in range(self.MAX_PLAYERS)]
+        self._neutralize()
+        self._last_reports = [self._empty_report() for _ in range(self.MAX_PLAYERS)]
+        if _dscp is not None:   # B275: the kept socket's mark, recorded for this stream (absent: nothing)
+            _dscp.mark(self._socket, _dscp.PAD, "pad", client_ip)
+        out = self.status()
+        out["reaimed"] = True
+        return out
 
     def start(
         self,
