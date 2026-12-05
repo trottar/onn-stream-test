@@ -651,6 +651,9 @@ class MainActivity : AppCompatActivity() {
 
             castApply(castMenu.onRefresh())   // B340: REFRESH reads the hub's status too (the listener, if it has casts)
 
+            if (overlayRetry.failing) refreshOverlayPath("refresh")   // B342: REFRESH tries a failed own connection again
+            // (an unreachable menu on a running connection: REFRESH's own status read below is the try)
+
             if (isInTv()) {
 
                 refreshTvCatalog(
@@ -998,15 +1001,74 @@ class MainActivity : AppCompatActivity() {
     private val overlayInApp: Boolean get() = com.safeiot.privyhub.streaming.OverlayInApp.enabledFor(this)
     private var overlayGateRunning = false
 
+    // B342 (queue CW): a failed own connection tried again by itself while the menu is in front (main thread only)
+    private val overlayRetry = com.safeiot.privyhub.streaming.OverlayRetry()
+    private var overlayInFront = false
+    private var overlayRetryWhy = "timer"
+    private val overlayRetryHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val overlayRetryTick = Runnable {
+        if (overlayRetry.shouldTry(overlayInApp, overlayInFront, overlayGateRunning)) {
+            if (overlayRetry.failing) refreshOverlayPath(overlayRetryWhy)
+            else {   // the connection is up; the menu's last read said unreachable: read the status again
+                Log.i(com.safeiot.privyhub.streaming.OverlayRuntime.TAG, "retry status why=$overlayRetryWhy misses=${overlayRetry.statusMisses}")
+                refreshGameSessionBanner()
+            }
+        }
+    }
+
+    /** B342: the menu's status read said unreachable while its own connection runs: read again by itself. */
+    private fun overlayStatusUnreachable() {
+        if (!overlayInApp || overlayRetry.failing || !com.safeiot.privyhub.streaming.OverlayRuntime.active) return
+        val wait = overlayRetry.onStatusUnreachable()
+        overlayRetryHandler.removeCallbacks(overlayRetryTick)
+        overlayRetryWhy = "timer"
+        if (overlayInFront) overlayRetryHandler.postDelayed(overlayRetryTick, wait)
+        Log.i(com.safeiot.privyhub.streaming.OverlayRuntime.TAG, "retry status next_in_ms=$wait misses=${overlayRetry.statusMisses}")
+    }
+
+    /** B342: the menu's status read answered (main thread). */
+    private fun overlayStatusOk() {
+        if (overlayRetry.statusMisses == 0) return
+        Log.i(com.safeiot.privyhub.streaming.OverlayRuntime.TAG, "retry status up after=${overlayRetry.statusMisses}")
+        overlayRetry.onStatusOk()
+        if (!overlayRetry.failing) overlayRetryHandler.removeCallbacks(overlayRetryTick)
+    }
+
+    /** B342: Android said the network changed (B329's callback): a failing connection is tried a second later. */
+    private fun overlayNetChanged(kind: String) {
+        val wait = overlayRetry.onNetChange(overlayInFront, overlayGateRunning) ?: return
+        overlayRetryHandler.removeCallbacks(overlayRetryTick)
+        overlayRetryWhy = "net_$kind"
+        overlayRetryHandler.postDelayed(overlayRetryTick, wait)
+    }
+
     // B288: the menus' path, chosen at each resume while the property is set; the stream chooses again at its start
-    private fun refreshOverlayPath() {
+    private fun refreshOverlayPath(why: String = "resume") {
         if (!overlayInApp || overlayGateRunning) return
         val stored = PrivyHubIdentity.effectiveHost(this, getStoredCompanionHost())
         if (stored.isBlank()) return
         overlayGateRunning = true
+        overlayRetryHandler.removeCallbacks(overlayRetryTick)
+        if (overlayRetry.failing)
+            Log.i(com.safeiot.privyhub.streaming.OverlayRuntime.TAG, "retry try why=$why failures=${overlayRetry.failures}")
         com.safeiot.privyhub.streaming.OverlayGate.ensure(this, stored) { choice ->
             overlayGateRunning = false
-            if (choice.path == "overlay_in_app") refreshCurrentGameLibraryView()
+            if (com.safeiot.privyhub.streaming.OverlayRetry.isFailure(choice.why)) {
+                // B342: the next try by itself: at the next network change, resume or REFRESH, else the timer
+                val wait = overlayRetry.onFailed()
+                overlayRetryWhy = if (wait == com.safeiot.privyhub.streaming.OverlayRetry.NET_SETTLE_MS) "net_during_try" else "timer"
+                if (overlayInFront) overlayRetryHandler.postDelayed(overlayRetryTick, wait)
+                Log.i(com.safeiot.privyhub.streaming.OverlayRuntime.TAG,
+                    "retry next_in_ms=$wait failures=${overlayRetry.failures} in_front=$overlayInFront")
+            } else {
+                if (overlayRetry.failing)
+                    Log.i(com.safeiot.privyhub.streaming.OverlayRuntime.TAG, "retry up path=${choice.path} after=${overlayRetry.failures}")
+                overlayRetry.onUp()
+            }
+            if (choice.path == "overlay_in_app") {
+                if (castUpAtMs == 0L) castUpAtMs = android.os.SystemClock.uptimeMillis()   // B343: for the first poll's line
+                refreshCurrentGameLibraryView()
+            }
             if (choice.path != "none") castApply(castMenu.onConnectionUp())   // B340: the connection is up
         }
     }
@@ -13709,6 +13771,8 @@ class MainActivity : AppCompatActivity() {
                             UNREACHABLE_STATUS_TEXT
 
                         castApply(castMenu.onUnreachable())   // B340
+
+                        overlayStatusUnreachable()   // B342: read again by itself while its own connection runs
                     }
                 }
             }
@@ -17013,6 +17077,12 @@ private fun requestGameStateAction(
 
         castApply(castMenu.onResume())   // B340: the listener at once when the hub's last word was `cast`
 
+        overlayInFront = true   // B342: network changes heard while the menu is in front (the watch is B329's callback)
+        if (overlayInApp) {
+            com.safeiot.privyhub.streaming.OverlayNetWatch.listener = { kind -> runOnUiThread { overlayNetChanged(kind) } }
+            com.safeiot.privyhub.streaming.OverlayNetWatch.start(applicationContext)
+        }
+
         refreshOverlayPath()   // B288: nothing unless debug.privyhub.overlay_in_app=1
 
         // B319 (queue CQ): the stream screen's "Could not bring the game back" stays until dismissed
@@ -17049,6 +17119,18 @@ private fun requestGameStateAction(
     @Volatile
     private var castPollInFlight = false
 
+    // B343: the process's first answered poll, said once in the log (when a device becomes a target, seen from the app)
+    private var castFirstPollSaid = false
+    private var castUpAtMs = 0L
+
+    private fun castSayFirstPoll() {
+        castFirstPollSaid = true
+        val now = android.os.SystemClock.uptimeMillis()
+        val sinceStart = now - android.os.Process.getStartUptimeMillis()
+        val sinceUp = if (castUpAtMs > 0L) (now - castUpAtMs).toString() else "none"
+        Log.i(TAG, "cast first poll ok ms_since_process_start=$sinceStart ms_since_connection_up=$sinceUp starts=${castMenu.starts}")
+    }
+
     private var castShownPickup: String? = null
 
     private var castShownNotice: String? = null
@@ -17070,7 +17152,10 @@ private fun requestGameStateAction(
         val c = json.optJSONObject("cast")
         val paired = c?.optBoolean("paired", false) == true
         castOffered = Cast.offered(c != null, paired)
-        runOnUiThread { castApply(castMenu.onStatus(c != null, paired)) }   // B340: every status read says
+        runOnUiThread {
+            castApply(castMenu.onStatus(c != null, paired))   // B340: every status read says
+            overlayStatusOk()   // B342
+        }
     }
 
     /** B340: what a [Cast.MenuListener] event asks for: the tick posted (once), removed, or the menu's status read. */
@@ -17116,12 +17201,14 @@ private fun requestGameStateAction(
                 }
                 val notice = json.optJSONObject("notice")?.let { castNotice(it) }
                 runOnUiThread {
+                    if (castMenu.pollsOk == 0 && !castFirstPollSaid) castSayFirstPoll()   // B343
                     castMenu.onPollOk()
                     if (pickup != null && pickup.request.isNotEmpty()) castOnPickup(pickup)
                     if (notice != null) castOnNotice(notice)
                 }
             } catch (_: Exception) {
                 // a missed poll is the next second's; B340: three in a row stop it and the menu reads the status once
+                castPollInFlight = false   // B343: free before the UI's turn, so a first poll's retry goes at once
                 runOnUiThread { castApply(castMenu.onPollFailed()) }
             } finally {
                 castPollInFlight = false
@@ -17351,6 +17438,10 @@ private fun requestGameStateAction(
 
     override fun onPause() {
         castApply(castMenu.onPause())   // B333/B340: the listener stops with the menu
+        overlayInFront = false   // B342: no retry while the menu is not in front
+        overlayRetryHandler.removeCallbacks(overlayRetryTick)
+        com.safeiot.privyhub.streaming.OverlayNetWatch.listener = null
+        if (!com.safeiot.privyhub.streaming.OverlayRuntime.active) com.safeiot.privyhub.streaming.OverlayNetWatch.stop()
         super.onPause()
     }
 

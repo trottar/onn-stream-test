@@ -459,10 +459,10 @@ object OverlayRuntime {
             null -> {}
             "sign_in_needed" -> {
                 // B293: a sign-in with no code to show is a code of its own, never an empty sign-in screen
-                val qr = l.signInQr(512) ?: return Outcome.Failed("no_sign_in_code")
+                val qr = l.signInQr(512) ?: return Outcome.Failed(dropFailedStart(l, "no_sign_in_code"))
                 return Outcome.NeedsSignIn(qr, l.signInLink())
             }
-            else -> return Outcome.Failed(kind)
+            else -> return Outcome.Failed(dropFailedStart(l, kind))
         }
         if (!forwarding) {
             try {
@@ -480,6 +480,26 @@ object OverlayRuntime {
         }
         active = true
         return Outcome.Ready
+    }
+
+    /** B342: starts that never came up, stopped so the next try starts a new node (counted for the tests and the log). */
+    @Volatile var failedStartsDropped = 0
+        private set
+
+    /**
+     * B342: a start that never came up leaves nothing behind. Before, the node stayed "started": the next try skipped
+     * the start and waited on the node given the network of the failed start (its interfaces and route, say none),
+     * which nothing told of a change (B329's watch starts at "ready"), so it timed out again with the network up and
+     * only a new process connected. A node that was up ([active]) is kept: a missed wait there is B329's to ride out.
+     */
+    private fun dropFailedStart(l: OverlayLibrary, code: String): String {
+        if (active || !started) return code
+        try { l.stop() } catch (_: Throwable) {}
+        started = false
+        forwarding = false
+        failedStartsDropped++
+        try { Log.i(TAG, "start dropped code=$code n=$failedStartsDropped") } catch (_: RuntimeException) {}   // JVM tests: no Log
+        return code
     }
 
     // B329: the network's changes told to the node (log line and count each; no address in either)
@@ -548,6 +568,7 @@ object OverlayRuntime {
     @Synchronized
     fun resetForTest() {
         lib = null; started = false; forwarding = false; active = false; libraryLoads = 0; lastFailure = null; upFor = null
+        failedStartsDropped = 0
         netChangesTold = 0; netChangesSame = 0; synchronized(this) { netKinds.clear() }; lastFacts = null; pathHeld = false
     }
 }
@@ -646,15 +667,33 @@ object OverlayGate {
             }
             ui.post {
                 dialog?.dismiss()
+                if (code == null) connectionUp()   // B342: the failure line goes by itself
                 if (code != null && !activity.isFinishing) failedLine(activity, code)
                 done(result)
             }
         }, "overlay-gate").start()
     }
 
-    /** The plain line on the TV when the private network could not start: a short code, no address, no link. */
+    /** B342: the failure line was shown in this failing spell (not again until the connection is up); main thread. */
+    @Volatile var lineShown = false
+        private set
+    private var lineOnScreen: AlertDialog? = null
+
+    /** B342: the connection is up: the next failure may say so again, and a line still on the screen goes. */
+    fun connectionUp() {
+        lineShown = false
+        val d = lineOnScreen ?: return
+        lineOnScreen = null
+        try { if (d.isShowing) d.dismiss() } catch (_: Throwable) {}   // its screen may be gone
+        try { Log.i(OverlayRuntime.TAG, "start failed line dismissed (connected)") } catch (_: RuntimeException) {}
+    }
+
+    /** The plain line on the TV when the private network could not start: a short code, no address, no link.
+     *  B342: once per failing spell, not at every retry (the retries' codes are in the log). */
     fun failedLine(activity: Activity, code: String) {
-        AlertDialog.Builder(activity)
+        if (lineShown) return
+        lineShown = true
+        lineOnScreen = AlertDialog.Builder(activity)
             .setTitle("Private network not started")
             .setMessage("PrivyHub could not start its own connection to the hub. Code: $code")
             .setPositiveButton("OK", null)
@@ -729,12 +768,18 @@ object OverlayNetWatch {
 
     val running: Boolean get() = cb != null
 
+    /** B342: the menu in front while its own connection is failing: told each change's kind (the watch's thread). */
+    @Volatile var listener: ((String) -> Unit)? = null
+
     @Synchronized
     fun start(context: android.content.Context) {
         if (cb != null) return
         val app = context.applicationContext ?: context
         val platform = OverlayRuntime.Platform({ OverlayInApp.interfacesJson() }, { OverlayInApp.defaultRoute(app) })
-        fun tell(kind: String) { worker.execute { OverlayRuntime.netChanged(kind, platform) } }
+        fun tell(kind: String) {
+            worker.execute { OverlayRuntime.netChanged(kind, platform) }
+            if (kind != "caps") listener?.invoke(kind)   // B342: caps alone fire with the signal's strength
+        }
         val c = object : android.net.ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: android.net.Network) { tell("available") }
             override fun onLost(network: android.net.Network) { tell("lost") }

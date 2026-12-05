@@ -13,7 +13,7 @@ Headings are fixed by `tools/check_memory_health.py`; do not rename. The history
 
 **Phase H CLOSED at its checkpoint 2026-11-09** on the user's "Close H" (`evidence/H5_CHECKPOINT_2026-11-09.md`).
 **H6 (feature parity) OPEN**: the first parity queue met (B76-B81, B84-B92; HOME-12V); its rest on the user's pick. The G track CLOSED (G9, 2026-11-07). Phase E stays ACTIVE (E1 FROZEN,
-E2 MEASURED, E3 / E4 CLOSED). The adopted environ is **TWENTY-TWO lines** (the two measuring switches, 2026-11-30; the cast, 2026-12-05). APK **E `990770b1…`** on the onn with `frame_pace` 1, the user's choice 2026-11-30 (ONN_FRAME_PACE; the rule not settled).
+E2 MEASURED, E3 / E4 CLOSED). The adopted environ is **TWENTY-TWO lines** (the two measuring switches, 2026-11-30; the cast, 2026-12-05). APK on the TV box (the onn) **`768e26bb…`** (`da340162` / 413, armeabi-v7a), kept on the user's word 2026-12-05 (`evidence/CAST_SITTING_2_2026-12-04.md`; every `debug.privyhub.*` read empty, so `frame_pace` is no longer set); the tablet and the phone `50440982…` (`ff6245c3` / 412, arm64-v8a; B344, 2026-12-05).
 **H7 (PrivyParty) OPEN**: hub side since 2026-11-11; PC side in a separate repo (`docs/ROADMAP.md` §H7, §PrivyParty).
 **G6 (the tablet handheld) OPEN** 2026-11-19 at secondary priority: G6-S1 met (`architecture/G6_HANDHELD_PLAN_2026-11-19.md`).
 
@@ -67,6 +67,16 @@ line 15 writes one redacted row per movie range request and a retrying client's 
 the name out of `tools/e1_suite.py` `ADOPTED`. Each record names its exceptions; `docs/REMOTE_TRUST.md` has the G lines.
 
 **The client.**
+- **The devices' builds (B344, 2026-12-05, from the records only; supersedes the E line and the 2026-11-30 table below):**
+  - the TV box (the onn): **`768e26bb…`**, `da340162` / 413, armeabi-v7a — installed and read back 2026-12-05 00:02Z, kept on
+    the user's word (`evidence/CAST_SITTING_2_2026-12-04.md` items 2 and 9; the pin moved in its three places);
+  - the phone and the tablet: **`50440982…`**, `ff6245c3` / 412, arm64-v8a — built 2026-12-04
+    (`evidence/G6_BUILD_ff6245c3_2026-12-04.md`), installed by the user by file; both showed the cast buttons
+    (`evidence/CAST_SITTING_2_2026-12-04.md`, "Devices with a build that knows casts");
+  - the way back for the TV box: `~/onn_living_work/prev_6b7a1d66_app-debug.apk` (`cb1500bc…`, 6b7a1d66 / 389; the
+    sitting's record, item 9); for the phone and the tablet the way back is a newer build (Android refuses the
+    lower versionCode of `be3c7917…` from a file).
+- *(2026-11-30, superseded 2026-12-05 by the line above)*
 - APK **E `990770b1…`** (ab5d6aea / 367) on the onn with `debug.privyhub.frame_pace=1` (one refresh held), **the user's
   choice "the smoother one" 2026-11-30, the rule NOT SETTLED** (`evidence/ONN_FRAME_PACE_2026-11-30.md`), pinned in the three
   places; **a reboot of the onn clears the property** (a default needs a later build). Before it D `e74c1ade…` (2cf187c6 / 360,

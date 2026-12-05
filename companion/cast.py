@@ -22,6 +22,11 @@ stop, stream calls and status are byte for byte today's.
   setting, sent on each poll as `takes`) is never offered and a request to it is refused.
 - **Rows.** Every request, answer and move is one `cast` row in the recovery log: device classes and the names
   their users gave them, the result. No address, title or game id.
+- **B343: when a device becomes a target.** One `cast` row when a paired device becomes one a game can go to
+  (`target_on`: class, name, takes) and one when it stops being one (`target_off`: why — `menu_left`, `takes_off`,
+  or `no_poll` after `MENU_FRESH_S` without a poll, with the last poll's age). At most one row per change, never one
+  per poll. A row only: nothing a device is offered or answered changes. The `no_poll` row is written at the next
+  call that sweeps (any device's poll, a status read, a target list), so its age says when it really went quiet.
 """
 
 from __future__ import annotations
@@ -147,6 +152,7 @@ class CastBroker:
         self._requests: dict[str, _Request] = {}
         self._notices: dict[str, _Notice] = {}
         self.owner: _Owner | None = None
+        self._targets: set[str] = set()   # B343: the devices last said to be targets (a row at each change only)
 
     # ---- helpers -----------------------------------------------------------
 
@@ -180,7 +186,26 @@ class CastBroker:
         req.closed_at = self._clock()
         self._row("cast_" + state, req)
 
+    def _target_rows(self) -> None:
+        """B343: a `target_on` / `target_off` row for each device whose being a target changed since the last sweep."""
+        now = self._clock()
+        for cid, seen in self._seen.items():
+            fresh = now - seen.at <= MENU_FRESH_S
+            now_target = bool(seen.menu and seen.takes and fresh)
+            was = cid in self._targets
+            if now_target and not was:
+                self._targets.add(cid)
+                self._row("target_on", None, **{"class": seen.cls, "name": seen.name, "takes": seen.takes})
+            elif was and not now_target:
+                self._targets.discard(cid)
+                why = "no_poll" if not fresh else ("menu_left" if not seen.menu else "takes_off")
+                fields: dict[str, Any] = {"class": seen.cls, "name": seen.name, "why": why}
+                if why == "no_poll":
+                    fields["last_poll_age_s"] = round(now - seen.at, 1)
+                self._row("target_off", None, **fields)
+
     def _expire(self) -> None:
+        self._target_rows()   # B343
         now = self._clock()
         for req in list(self._requests.values()):
             if req.closed_at is not None:

@@ -82,13 +82,15 @@ object Cast {
         var running = false; private set
         var starts = 0; private set
         private var fails = 0
+        /** B343: polls answered since this start (0 = the first not yet answered). */
+        var pollsOk = 0; private set
 
         val menuInFront: Boolean get() = resumed && !playing
 
         private fun settle(): Act {
             val want = listenerRuns(offered, menuInFront)
             return when {
-                want && !running -> { running = true; starts += 1; fails = 0; Act.START }
+                want && !running -> { running = true; starts += 1; fails = 0; pollsOk = 0; Act.START }
                 !want && running -> { running = false; Act.STOP }
                 else -> Act.NONE
             }
@@ -107,11 +109,13 @@ object Cast {
         fun onRefresh(): Act = if (menuInFront) Act.READ_STATUS else Act.NONE
         fun onConnectionUp(): Act = if (menuInFront && !running) Act.READ_STATUS else Act.NONE
 
-        fun onPollOk(): Act { fails = 0; return Act.NONE }
+        fun onPollOk(): Act { fails = 0; pollsOk += 1; return Act.NONE }
 
         fun onPollFailed(): Act {
             if (!running) return Act.NONE
             fails += 1
+            // B343: a start's first poll failed (its session set up under it, say): tried again at once, then each second
+            if (pollsOk == 0 && fails == 1) return Act.START
             if (fails < POLL_FAILS) return Act.NONE
             offered = false
             settle()
