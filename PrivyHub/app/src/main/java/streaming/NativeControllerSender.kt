@@ -632,6 +632,10 @@ class NativeControllerSender(
             )
     }
 
+    /** B352: the pad's socket could not be opened (one retry): the stream screen closes in words. */
+    @Volatile
+    var onBindFailed: (() -> Unit)? = null
+
     private fun sendLoop() {
         val address =
             try {
@@ -642,8 +646,19 @@ class NativeControllerSender(
                 return
             }
 
+        // B352: the pad's socket never ends the app (one retry, then words)
         val socket =
-            DatagramSocket()
+            try {
+                BindSoft.open({ DatagramSocket() })
+            } catch (_: Exception) {
+                null
+            }
+        if (socket == null) {
+            sendErrors.incrementAndGet()
+            running = false
+            onBindFailed?.invoke()
+            return
+        }
 
         var sequence = 0
 

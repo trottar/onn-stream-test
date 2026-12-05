@@ -61,6 +61,9 @@ open class NativeStreamActivity :
             "privyhub.cast_switch"
         const val EXTRA_CAST_WATCH =
             "privyhub.cast_watch"
+        // B352: the join's move id (a switch or a move to this device): a stream that cannot start tells the hub
+        const val EXTRA_CAST_MOVE =
+            "privyhub.cast_move"
 
         fun pausedFrameFileName(
             gameTitle: String
@@ -733,6 +736,38 @@ open class NativeStreamActivity :
         }
     }
 
+    /**
+     * B351 / B352: this stream cannot start here (the hub refused it: another device owns the game; or a socket
+     * could not be opened): the words on the screen at once, the hub told when this was a join (its move answered
+     * "failed", so the game goes back to its owner now, not at the hub's 45-s bound), and the screen closes inside
+     * [Cast.REFUSED_CLOSE_MS] — the menu back. Once only; any thread.
+     */
+    @Volatile private var cannotStartSaid = false
+
+    private fun cannotStart(words: String, why: String) {
+        if (cannotStartSaid) return
+        cannotStartSaid = true
+        Log.w(OverlayRuntime.TAG, "stream cannot start why=$why")
+        val host = intent.getStringExtra(EXTRA_COMPANION_HOST)?.trim().orEmpty()
+        val move = intent.getStringExtra(EXTRA_CAST_MOVE).orEmpty()
+        if (host.isNotBlank() && move.isNotEmpty() && why != "not_owner") {
+            thread(start = true, isDaemon = true, name = "PrivyHub-Cast-Answer") {
+                try {
+                    httpPost("http://$host:$CONTROL_PORT" + Cast.answerPath(move, "failed"), readTimeoutMs = 3_000)
+                } catch (_: Exception) {
+                    // the hub's own 45-s bound gives it back
+                }
+            }
+        }
+        runOnUiThread {
+            if (isFinishing) return@runOnUiThread
+            streamState = words
+            try { statusView.text = words } catch (_: Exception) { }
+            android.widget.Toast.makeText(this, words, android.widget.Toast.LENGTH_LONG).show()
+            uiHandler.postDelayed({ if (!isFinishing) finish() }, Cast.REFUSED_CLOSE_MS)
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         if (castWatchOn) { uiHandler.removeCallbacks(castWatchTick); uiHandler.postDelayed(castWatchTick, castWatchMs) }   // B333
@@ -923,6 +958,7 @@ open class NativeStreamActivity :
             NativeAudioReceiver(
                 port = AUDIO_PORT
             ).also {
+                it.onBindFailed = { cannotStart(BindSoft.WORDS, "bind_audio") }   // B352
                 if (!guardHoldsAudio) it.start()
             }
 
@@ -1029,6 +1065,7 @@ open class NativeStreamActivity :
                 pressTiming?.let { pt -> it.onAccessUnitRtp = { ts, rx -> pt.onAccessUnit(ts, rx) } }
                 // B262: frames arriving (first and last packet) to shown pace (null = nothing)
                 shownPace?.let { sp -> it.onFrameArrival = { first, t -> sp.onArrival(first, t) } }
+                it.onBindFailed = { cannotStart(BindSoft.WORDS, "bind_video") }   // B352
                 it.start()
             }
         // B10: the loss guard on the receiver (null = today)
@@ -1170,6 +1207,7 @@ open class NativeStreamActivity :
                 if (restart != null) {
                     audioReceiver?.stop()
                     audioReceiver = NativeAudioReceiver(port = AUDIO_PORT)
+                        .also { it.onBindFailed = { cannotStart(BindSoft.WORDS, "bind_audio") } }   // B352
                 }
 
                 // D-BASE-P9: the companion's declared audio cushion (its
@@ -1391,6 +1429,14 @@ open class NativeStreamActivity :
                     Log.w(OverlayRuntime.TAG, "stream start failed code=$startCode")
                     OverlayRuntime.lastFailure = startCode
                     hostMetadataError = "code $startCode"
+                }
+
+                // B351: the hub refused the start because another device owns the game: this screen closes itself
+                // with the app's own words inside about two seconds (before: it sat with no picture)
+                val ownerRefused = Cast.ownerRefusalName(error.message)
+                if (ownerRefused != null) {
+                    cannotStart(Cast.refusedStreamWords(ownerRefused), "not_owner")
+                    return@thread
                 }
 
                 runOnUiThread {

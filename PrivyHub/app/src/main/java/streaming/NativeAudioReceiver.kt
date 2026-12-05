@@ -1098,18 +1098,29 @@ class NativeAudioReceiver(
         }
     }
 
+    /** B352: the port could not be opened (one retry): the receiver stopped; the stream screen closes in words. */
+    @Volatile
+    var onBindFailed: (() -> Unit)? = null
+
     private fun receiveLoop() {
+        // B352: one retry, then words (before: silent, the game with no sound)
         val localSocket =
             try {
-                DatagramSocket(
-                    port
-                )
+                BindSoft.open({
+                    DatagramSocket(
+                        port
+                    )
+                })
             } catch (_: Exception) {
-                writeErrors.incrementAndGet()
-                running =
-                    false
-                return
+                null
             }
+        if (localSocket == null) {
+            writeErrors.incrementAndGet()
+            running =
+                false
+            onBindFailed?.invoke()
+            return
+        }
 
         localSocket.soTimeout =
             500

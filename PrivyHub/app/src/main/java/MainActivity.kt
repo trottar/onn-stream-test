@@ -9467,7 +9467,20 @@ class MainActivity : AppCompatActivity() {
             ""
         }
 
-    private fun openNativeGameStream(afterCode: Boolean = false) {
+    private fun openNativeGameStream(afterCode: Boolean = false, ownerChecked: Boolean = false) {
+
+        // B351: with the hub's switch the owner is read again first: a stale bar never opens a stream on a game another
+        // device owns (it asks Switch here instead). A launch's own open (the hub just answered it) is already checked.
+        if (castSwitch && !ownerChecked) {
+            castEnterAfterRead { openNativeGameStream(afterCode, ownerChecked = true) }
+            return
+        }
+
+        // B352: one stream screen per start (a second opening inside one start bound ports the first holds)
+        if (!castStreamOpen.open(android.os.SystemClock.uptimeMillis())) {
+            Log.i(TAG, "stream open dropped: one is already opening (dropped=${castStreamOpen.dropped})")
+            return
+        }
 
         // B297: the stream screen gets the stored host, never the menu's loopback (its own gate decides the path;
         // given loopback it stopped the node on 12-02). The property absent: the same host as today.
@@ -9505,6 +9518,10 @@ class MainActivity : AppCompatActivity() {
                 if (castOffered) putExtra(NativeStreamActivity.EXTRA_CAST_WATCH, true)
                 // B346: with the hub's switch the watch reads every second (absent: today's 2 s)
                 if (castSwitch) putExtra(NativeStreamActivity.EXTRA_CAST_SWITCH, true)
+                // B352: a join's move id, so a stream that cannot start tells the hub at once (absent: no join)
+                // only when the hub says `fail_fast` (else the answer would close the move and its 45-s bound never fire)
+                if (castFailFast) castJoinMove?.let { putExtra(NativeStreamActivity.EXTRA_CAST_MOVE, it) }
+                castJoinMove = null
 
                 // D-BASE-P1: forward the diagnostic stale-output threshold
                 // when the launcher was itself started with one. Absent —
@@ -13817,7 +13834,7 @@ class MainActivity : AppCompatActivity() {
             statusText.text =
                 "Opening $title..."
 
-            openNativeGameStream()
+            openNativeGameStream(ownerChecked = true)   // B351: the launch's own answer is the hub's word
 
         } else if (autoOpen) {
 
@@ -17118,6 +17135,8 @@ private fun requestGameStateAction(
         super.onResume()
 
         castApply(castMenu.onResume())   // B340: the listener at once when the hub's last word was `cast`
+        castStreamOpen.menuBack()   // B352: the stream screen closed (or never came): the next open may go
+        if (castJoin.joining) castJoin.settled()   // B352: the join's stream screen came and went
 
         overlayInFront = true   // B342: network changes heard while the menu is in front (the watch is B329's callback)
         if (overlayInApp) {
@@ -17170,6 +17189,19 @@ private fun requestGameStateAction(
     // B340: every start and stop of the menu's listener (Cast.MenuListener; touched on the main thread only)
     private val castMenu = Cast.MenuListener()
 
+    // B351 (queue CY): the owner word as the bar last showed it, its last read, and a fresh switch away's hold
+    @Volatile private var castOwnerKey: String? = null
+    @Volatile private var castOwnerReadAtMs = 0L
+    @Volatile private var castOwnerReadInFlight = false
+    @Volatile private var castMovedTo: String? = null
+    @Volatile private var castMovedAtMs = 0L
+
+    // B352 (queue CY): one press, one join, one stream screen (main thread only); the join's move id for the stream
+    private val castJoin = Cast.JoinGuard()
+    @Volatile private var castFailFast = false
+    private val castStreamOpen = Cast.StreamOpenGuard()
+    private var castJoinMove: String? = null
+
     @Volatile
     private var castPollInFlight = false
 
@@ -17207,9 +17239,20 @@ private fun requestGameStateAction(
         val paired = c?.optBoolean("paired", false) == true
         castOffered = Cast.offered(c != null, paired)
         castSwitch = Cast.switchOffered(castOffered, c?.has("switch") == true)   // B346 (absent: false, today's app)
-        castOwnedHere = if (c == null || c.isNull("owned_here")) null else c.optBoolean("owned_here")
-        castOwnerName = if (c == null || c.isNull("owner_name")) "" else c.optString("owner_name", "")
+        castFailFast = Cast.failFastOffered(castSwitch, c?.optJSONObject("switch")?.optInt("fail_fast", 0) ?: 0)
+        val ownedHereRaw = if (c == null || c.isNull("owned_here")) null else c.optBoolean("owned_here")
+        val ownerNameRaw = if (c == null || c.isNull("owner_name")) "" else c.optString("owner_name", "")
         castLiveGameId = json.optJSONObject("game")?.optString("id", "").orEmpty()
+        // B351: the owner word as the bar shows it (a fresh "Moved to" holds it elsewhere until the hub says so too)
+        val raw = Cast.ownerWord(json.optBoolean("active", false), json.optBoolean("paused", false), ownedHereRaw,
+            ownerNameRaw, castLiveGameId)
+        val movedTo = castMovedTo
+        val ago = android.os.SystemClock.uptimeMillis() - castMovedAtMs
+        if (movedTo != null && Cast.moveAwayOver(raw, ago)) castMovedTo = null
+        val shown = if (castSwitch) Cast.shownWord(raw, castMovedTo, ago) else raw
+        castOwnedHere = if (castSwitch) shown.ownedHere else ownedHereRaw   // without the switch: today's value
+        castOwnerName = if (castSwitch) shown.ownerName else ownerNameRaw
+        castOwnerKey = shown.key
         runOnUiThread {
             castApply(castMenu.onStatus(c != null, paired))   // B340: every status read says
             overlayStatusOk()   // B342
@@ -17225,7 +17268,8 @@ private fun requestGameStateAction(
             }
             Cast.Act.STOP -> castHandler.removeCallbacks(castTick)
             Cast.Act.READ_STATUS -> {
-                castHandler.removeCallbacks(castTick)
+                // B351: a REFRESH must not stop a running listener (before: the tick removed, `running` left true)
+                if (Cast.readStatusRemovesTick(castMenu.running)) castHandler.removeCallbacks(castTick)
                 refreshGameSessionBanner()
             }
             Cast.Act.NONE -> Unit
@@ -17237,6 +17281,9 @@ private fun requestGameStateAction(
         override fun run() {
             if (!castMenu.running) return
             castPollOnce()
+            // B351: the owner word every second tick (with the switch only)
+            val now = android.os.SystemClock.uptimeMillis()
+            if (Cast.ownerReadDue(castSwitch, castMenu.running, now - castOwnerReadAtMs)) castOwnerRead()
             castHandler.postDelayed(this, Cast.POLL_MS)
         }
     }
@@ -17282,6 +17329,13 @@ private fun requestGameStateAction(
         if (castShownPickup == p.request) return
         castShownPickup = p.request
         if (p.kind == "move") {
+            // B352: one join per move (a switch's own move is marked by its answer; a second launch is dropped)
+            if (!castJoin.begin(p.request, android.os.SystemClock.uptimeMillis())) {
+                Log.i(TAG, "cast join dropped: already joining (dropped=${castJoin.dropped})")
+                return
+            }
+            castMovedTo = null
+            castJoinMove = p.request
             // the game moved here: its stream starts on the paused game and resumes when the picture is up
             statusText.text = p.text
             gameSessionTitle = p.title
@@ -17321,6 +17375,13 @@ private fun requestGameStateAction(
         if (castShownNotice == key) return
         castShownNotice = key
         statusText.text = n.text
+        // B351: a notice that changes the owner: the bar from the owner word at once (no REFRESH)
+        Cast.movedToName(n)?.let { name ->
+            castMovedTo = name
+            castMovedAtMs = android.os.SystemClock.uptimeMillis() - (n.ageS * 1000.0).toLong()
+        }
+        if (n.kind == "move_failed") castMovedTo = null
+        if (castSwitch && Cast.noticeChangesOwner(n)) castOwnerRead(force = true)
         if (n.resume) {
             AlertDialog.Builder(this)
                 .setTitle("PrivyHub")
@@ -17400,22 +17461,134 @@ private fun requestGameStateAction(
     private fun castSwitchHere() {
         val host = getCompanionHost()
         if (host.isBlank()) return
+        // B352: one press, one join: a press while one switch is out (or its join still starting) is dropped
+        if (!castJoin.press(android.os.SystemClock.uptimeMillis())) {
+            Log.i(TAG, "switch press dropped: one is already out (dropped=${castJoin.dropped})")
+            return
+        }
         val fallbackTitle = gameSessionTitle ?: "the game"
         statusText.text = "Switching $fallbackTitle here…"
+        // B354: the app's own time marks (the hub's access log stamps a call's end only)
+        val pressMs = android.os.SystemClock.elapsedRealtime()
+        Log.i(TAG, "switch mark press")
         networkExecutor.execute {
             try {
+                val callMs = android.os.SystemClock.elapsedRealtime()
+                Log.i(TAG, "switch mark call_sent ms_since_press=${callMs - pressMs}")
                 val json = JSONObject(httpPost("http://$host:$CONTROL_PORT" + Cast.SWITCH_PATH))
+                val answerMs = android.os.SystemClock.elapsedRealtime()
+                Log.i(TAG, "switch mark answer ms_since_press=${answerMs - pressMs} call_ms=${answerMs - callMs} " +
+                    "ok=${json.optBoolean("ok", false)}")
                 runOnUiThread {
+                    Log.i(TAG, "switch mark ui ms_since_press=${android.os.SystemClock.elapsedRealtime() - pressMs}")
+                    castJoin.answered()
                     if (json.optBoolean("ok", false)) {
                         val t = json.optString("title", fallbackTitle)
+                        val move = json.optString("move", json.optString("switch", ""))
+                        // B352, the cause: the hub opens this switch's move already picked up, so the next poll hands
+                        // it back as a "move" pickup; it is this device's own, never a second join
+                        if (move.isNotEmpty()) castShownPickup = move
+                        if (!castJoin.begin(move, android.os.SystemClock.uptimeMillis())) {
+                            Log.i(TAG, "switch join dropped: already joining (dropped=${castJoin.dropped})")
+                            return@runOnUiThread
+                        }
+                        castMovedTo = null
+                        castJoinMove = move.ifEmpty { null }
                         gameSessionTitle = t
                         launchGameOnCompanion(json.optString("game_id", castLiveGameId), t, castForceOpen = true)
                     } else {
-                        castSay(json.optString("text", "The game couldn't be switched here."))
+                        when (json.optString("refused")) {
+                            // B351: the bar was stale — the game is already this device's: open it
+                            "owned_here" -> openNativeGameStream(ownerChecked = true)
+                            // B351: the game ended meanwhile: the bar from the hub's word
+                            "no_game" -> {
+                                castSay(json.optString("text", "There's no game running to switch here."))
+                                refreshGameSessionBanner()
+                            }
+                            else -> castSay(json.optString("text", "The game couldn't be switched here."))
+                        }
                     }
                 }
             } catch (_: Exception) {
-                runOnUiThread { castSay("The hub didn't answer. Try again.") }
+                runOnUiThread {
+                    castJoin.answered()
+                    castSay("The hub didn't answer. Try again.")
+                }
+            }
+        }
+    }
+
+    /** B351: the owner word read now (every second tick of the listener, or at once on a notice that changes it); the
+     *  bar redrawn only when it changed. Runs the read on the network executor (one in flight). */
+    private fun castOwnerRead(force: Boolean = false) {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (castOwnerReadInFlight) return
+        if (!force && !Cast.ownerReadDue(castSwitch, castMenu.running, now - castOwnerReadAtMs)) return
+        val host = getCompanionHost()
+        if (host.isBlank()) return
+        castOwnerReadInFlight = true
+        castOwnerReadAtMs = now
+        networkExecutor.execute {
+            try {
+                val before = castOwnerKey
+                val json = JSONObject(httpGet("http://$host:$CONTROL_PORT" + "/plugins/games/status"))
+                castReadOffer(json)
+                if (castOwnerKey != before) runOnUiThread { castRedrawBar(json) }
+            } catch (_: Exception) {
+                // the next read (the listener's own misses say when the hub is gone)
+            } finally {
+                castOwnerReadInFlight = false
+            }
+        }
+    }
+
+    /** B351: the bar from a status read (as the banner's own read draws it; no retries). */
+    private fun castRedrawBar(json: JSONObject) {
+        if (json.optBoolean("active", false)) {
+            val title = json.optJSONObject("game")?.optString("title", "Game") ?: "Game"
+            showGameSessionBanner(title, json.optBoolean("paused", false), discs = readDiscState(json))
+        } else {
+            clearGameSessionBanner()
+        }
+    }
+
+    /** B351: every way into the stream with the switch: the owner read again, then open, ask Switch here, or clear. */
+    private fun castEnterAfterRead(open: () -> Unit) {
+        val host = getCompanionHost()
+        if (host.isBlank()) {
+            open()
+            return
+        }
+        networkExecutor.execute {
+            val json = try {
+                JSONObject(httpGet("http://$host:$CONTROL_PORT" + "/plugins/games/status"))
+            } catch (_: Exception) {
+                null
+            }
+            if (json != null) castReadOffer(json)
+            runOnUiThread {
+                if (json == null) {
+                    open()   // unread: today's path (a refused stream screen closes itself with the words)
+                    return@runOnUiThread
+                }
+                val word = Cast.ownerWord(json.optBoolean("active", false), json.optBoolean("paused", false),
+                    castOwnedHere, castOwnerName, castLiveGameId)
+                when (Cast.entryAfterRead(castSwitch, word)) {
+                    Cast.Entry.OPEN -> open()
+                    Cast.Entry.SWITCH_HERE -> {
+                        castRedrawBar(json)
+                        AlertDialog.Builder(this)
+                            .setTitle("PrivyHub")
+                            .setMessage(Cast.refusedWords(null, castOwnerName))
+                            .setPositiveButton(Cast.SWITCH_HERE) { _, _ -> castSwitchHere() }
+                            .setNegativeButton("Cancel", null)
+                            .show()
+                    }
+                    Cast.Entry.GONE -> {
+                        castRedrawBar(json)
+                        statusText.text = "The game has ended."
+                    }
+                }
             }
         }
     }
@@ -17529,6 +17702,8 @@ private fun requestGameStateAction(
                 runOnUiThread {
                     if (json.optBoolean("ok", false)) {
                         castShownNotice = "moved|${json.optString("move")}|$text"
+                        castMovedTo = target.name                                  // B351: the bar holds "Playing on"
+                        castMovedAtMs = android.os.SystemClock.uptimeMillis()
                         clearGameSessionBanner()
                         statusText.text = text
                         android.widget.Toast.makeText(this, text, android.widget.Toast.LENGTH_LONG).show()

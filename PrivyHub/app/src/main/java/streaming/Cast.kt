@@ -243,4 +243,167 @@ object Cast {
         if (!text.isNullOrBlank()) text
         else "This game is playing on ${if (ownerName.isNullOrBlank()) "another device" else ownerName}. " +
             "Choose $SWITCH_HERE to play it on this device."
+
+    // ---- B351 (queue CY): the menu follows the owner; no stream opened on a game another device owns ------------------
+
+    /**
+     * The owner word: the games status's `cast.owned_here` / `cast.owner_name` (the hub already sends them; nothing new
+     * asked of it). With the switch, while the menu's listener runs, the menu reads it every [OWNER_READ_MS] (the
+     * listener's own one-second tick, every second tick — a timed post, never a busy loop) and at once on a poll's
+     * notice that changes the owner ([noticeChangesOwner]). The bar is redrawn only when [OwnerWord.key] changed.
+     */
+    const val OWNER_READ_MS = 2_000L
+
+    data class OwnerWord(val active: Boolean, val paused: Boolean, val ownedHere: Boolean?, val ownerName: String,
+                         val gameId: String) {
+        /** What the bar shows depends on these only. */
+        val key: String get() = "$active|$paused|$ownedHere|$ownerName|$gameId"
+    }
+
+    /** The games status's own words (`active`, `paused`, `game.id`, `cast.owned_here`, `cast.owner_name`). */
+    fun ownerWord(active: Boolean, paused: Boolean, castHere: Boolean?, ownerName: String?, gameId: String?): OwnerWord =
+        OwnerWord(active, paused, if (active) castHere else null, if (active) ownerName.orEmpty() else "",
+            if (active) gameId.orEmpty() else "")
+
+    /** The owner read is due: only with the switch, the listener running, and [OWNER_READ_MS] since the last read. */
+    fun ownerReadDue(switchOn: Boolean, running: Boolean, sinceLastMs: Long): Boolean =
+        switchOn && running && sinceLastMs >= OWNER_READ_MS
+
+    /** A poll's notice that says the owner changed: read the owner word at once (not at the next 2-s read). */
+    fun noticeChangesOwner(n: Notice): Boolean = n.kind in setOf("moved", "ended", "move_failed")
+
+    /**
+     * During a switch away the hub keeps this device as the owner until the other device's picture is up (2-9 s), so
+     * the owner word alone would show RESUME PLAYING here meanwhile. The poll's "Moved to <name>" notice is this
+     * device's word that it is going: for up to [MOVE_AWAY_HOLD_MS] (the hub's 45-s move bound and a margin) the bar
+     * shows "Playing on <name>" / SWITCH HERE; a "move_failed" notice, or this device's own join, ends it at once.
+     */
+    const val MOVE_AWAY_HOLD_MS = 50_000L
+
+    /** "Moved to <name>" → the name; any other notice → null. */
+    fun movedToName(n: Notice): String? =
+        if (n.kind == "moved" && n.text.startsWith("Moved to ")) n.text.removePrefix("Moved to ").trim().ifEmpty { null }
+        else null
+
+    /** The owner word as the bar shows it: a fresh switch away counts as owned elsewhere until the hub says so too. */
+    fun shownWord(word: OwnerWord, movedTo: String?, movedAgoMs: Long): OwnerWord =
+        if (movedTo != null && movedAgoMs in 0 until MOVE_AWAY_HOLD_MS && word.active && word.ownedHere == true)
+            word.copy(ownedHere = false, ownerName = movedTo)
+        else word
+
+    /** The hold is over: the hub's word caught up (owned elsewhere), the game ended, or the bound passed. */
+    fun moveAwayOver(word: OwnerWord, movedAgoMs: Long): Boolean =
+        !word.active || word.ownedHere == false || movedAgoMs >= MOVE_AWAY_HOLD_MS
+
+    /** The bar is redrawn when the owner word changed (the first read always). */
+    fun barChanged(last: String?, now: OwnerWord): Boolean = last != now.key
+
+    /** B340's REFRESH read must not stop a running listener's tick (before: the tick was removed and never posted
+     *  again while `running` stayed true, so the menu stopped polling after a REFRESH). */
+    fun readStatusRemovesTick(running: Boolean): Boolean = !running
+
+    /** What a press on RESUME PLAYING (and every other way into the stream) does after the owner is read again. */
+    enum class Entry { OPEN, SWITCH_HERE, GONE }
+
+    /** Nobody owns it or this device does: OPEN (today's); another device: SWITCH_HERE (asked, never opened); no game:
+     *  GONE (the bar is cleared). Without the switch: OPEN, always (today's app). */
+    fun entryAfterRead(switchOn: Boolean, word: OwnerWord): Entry = when {
+        !switchOn -> Entry.OPEN
+        !word.active -> Entry.GONE
+        word.ownedHere == false -> Entry.SWITCH_HERE
+        else -> Entry.OPEN
+    }
+
+    /** The hub's refusal of a stream start on a game another device owns (B332's stream guard): its words begin
+     *  "This game is playing on <name>." — the owner's name, else null (another refusal, or none). */
+    fun ownerRefusalName(message: String?): String? {
+        val m = message?.trim().orEmpty()
+        val head = "This game is playing on "
+        if (!m.startsWith(head)) return null
+        val end = m.indexOf(". ", head.length).let { if (it < 0) m.lastIndexOf('.') else it }
+        if (end <= head.length) return null
+        return m.substring(head.length, end).trim().ifEmpty { null }
+    }
+
+    /** The stream screen the hub refused closes itself inside about two seconds, with the app's own words. */
+    const val REFUSED_CLOSE_MS = 1_200L
+
+    fun refusedStreamWords(ownerName: String): String =
+        "This game is playing on $ownerName, so it can't open here. Choose $SWITCH_HERE on the menu to play it here."
+
+    // ---- B352 (queue CY): one press, one join; a taken port is never a crash ---------------------------------------
+
+    /**
+     * One join per switch. The cause of the double join (12-05 case 10(b)): the hub opens the switch's move to this
+     * device already picked up, so the menu's next poll hands this device its own switch back as a "move" pickup; Switch
+     * here launched the join from the switch's answer and the pickup launched it again (53 ms apart). The menu bar's
+     * own SWITCH HERE never doubled only because a REFRESH had stopped the poll ([readStatusRemovesTick]). Now the
+     * switch's answer marks its move as this device's own ([begin] with its id) and the pickup of the same id is
+     * dropped; a second press while one switch is out is dropped; and while one join is starting (until the stream
+     * screen has opened and the menu is back, or [JOIN_HOLD_MS]) any other launch of a join is dropped.
+     */
+    const val JOIN_HOLD_MS = 20_000L
+
+    /** The stream that cannot start answers its join "failed" only when the hub's `cast.switch` says `fail_fast`
+     *  (PRIVYHUB_SWITCH_FAIL_FAST=1): on a hub without it the answer would close the move early and its 45-s bound would
+     *  never tell the first device; there the bound gives the game back, as today. */
+    fun failFastOffered(switchOn: Boolean, failFast: Int): Boolean = switchOn && failFast == 1
+
+    class JoinGuard {
+        var pressOut = false; private set
+        private var joinId: String? = null
+        private var joinAtMs = 0L
+        private val done = LinkedHashSet<String>()
+        var dropped = 0; private set
+
+        /** Switch here pressed: false = one already out, or its join still starting (the press is dropped). */
+        fun press(nowMs: Long): Boolean {
+            if (pressOut || (joinId != null && nowMs - joinAtMs < JOIN_HOLD_MS)) { dropped += 1; return false }
+            pressOut = true
+            return true
+        }
+
+        /** The switch's answer came (ok or not): the button can be pressed again once its join is over. */
+        fun answered() { pressOut = false }
+
+        /** A join (a switch's answer or a move's pickup) asks to launch: true = go; false = dropped (already joined,
+         *  or another join still starting). */
+        fun begin(id: String, nowMs: Long): Boolean {
+            if (id.isNotEmpty() && id in done) { dropped += 1; return false }
+            val busy = joinId != null && nowMs - joinAtMs < JOIN_HOLD_MS
+            if (busy) { dropped += 1; return false }
+            joinId = id
+            joinAtMs = nowMs
+            if (id.isNotEmpty()) {
+                done.add(id)
+                while (done.size > 16) done.remove(done.first())
+            }
+            return true
+        }
+
+        /** The stream screen opened and the menu is back (or the join failed): the next join may start. */
+        fun settled() { joinId = null; pressOut = false }
+
+        val joining: Boolean get() = joinId != null
+    }
+
+    /**
+     * Two stream screens must never open for one start (the second's receivers bind ports the first holds): an open
+     * while one is opening (asked, the menu not yet back in front) is dropped.
+     */
+    const val OPEN_HOLD_MS = 5_000L
+
+    class StreamOpenGuard {
+        private var openedAtMs = -1L
+        val opening: Boolean get() = openedAtMs >= 0
+        var dropped = 0; private set
+        /** true = open it; false = one is already opening (inside [OPEN_HOLD_MS], the menu not back yet): dropped. */
+        fun open(nowMs: Long): Boolean {
+            if (openedAtMs >= 0 && nowMs - openedAtMs < OPEN_HOLD_MS) { dropped += 1; return false }
+            openedAtMs = nowMs
+            return true
+        }
+        /** The menu is in front again (the stream screen closed, or never came). */
+        fun menuBack() { openedAtMs = -1L }
+    }
 }

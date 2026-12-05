@@ -126,6 +126,23 @@ def ready_check_on(environ=None) -> bool:
     env = os.environ if environ is None else environ
     return (env.get(READY_CHECK_ENV) or "").strip() == "1"
 
+
+# B353 (queue CY): the start's pause press was lost to the boot. 12-05 05:57:41Z and 06:00:42Z (the switch proof's case
+# 11, both tries): the press came 0.14-0.15 s before PCSX2 logged "ELF Loading", the boot dropped it, and PCSX2 ran
+# while the hub's status said paused (99 s and 5 s) until B348's load check paused it. Only with
+# PRIVYHUB_PS2_BOOT_WAIT=1 (absent = today; PRIVYHUB_PS2_READY_CHECK is a kept line and unchanged): the session's first
+# pause waits for the boot (inside BOOT_WAIT_S; past it, today's press), then reads the pause back and presses again
+# until it holds (READBACK_TRIES reads READBACK_S apart); still running after them: SIGSTOP, as a failed press is today.
+BOOT_WAIT_ENV = "PRIVYHUB_PS2_BOOT_WAIT"
+BOOT_WAIT_S = 8.0
+READBACK_S = 0.5
+READBACK_TRIES = 3
+
+
+def boot_wait_on(environ=None) -> bool:
+    env = os.environ if environ is None else environ
+    return (env.get(BOOT_WAIT_ENV) or "").strip() == "1"
+
 # PCSX2's pad numbering: 1A = Pad1, 2A = Pad2, 1B-1D = Pad3-Pad5, 2B-2D = Pad6-Pad8
 MULTITAP_PORT1_PADS = (1, 3, 4, 5)
 PLAIN_PADS = (1, 2)
@@ -645,6 +662,10 @@ class Session:
     def pause(self) -> str:
         if self.paused_by is not None:
             return self.paused_by
+        # B353: the session's first pause (the start's) waits for the boot, then is read back (absent: today)
+        if boot_wait_on() and self.log_path is not None and not getattr(self, "_start_pause_done", False):
+            self._start_pause_done = True
+            return self._pause_after_boot()
         st = self.status()
         # B50: PINE answers ~0.1 s after the audio stream (after the VM's init): a late first answer is waited for
         if st is None and not getattr(self, "_pine_seen", False):
@@ -681,6 +702,56 @@ class Session:
         self.paused_by = None
         self.log(f"PS2 resume: {done}")
         return done
+
+    def _pause_after_boot(self) -> str:
+        """B353: the start's pause sent after the boot is seen, then read back and pressed again until it holds."""
+        t0 = self.clock()
+        while not self.elf_started() and self.clock() - t0 < BOOT_WAIT_S:
+            self.sleep(0.1)
+        booted = self.elf_started()
+        waited = self.clock() - t0
+        st = self.status()
+        if st is None and not getattr(self, "_pine_seen", False):
+            end = self.clock() + PINE_LATE_S
+            while st is None and self.clock() < end:
+                self.sleep(0.1)
+                st = self.status()
+        if st is not None:
+            self._pine_seen = True
+        presses = 0
+        if st == PINE_RUNNING:
+            presses += 1
+            if not (self._hotkey() and self._await(PINE_PAUSED)):
+                st = None
+            else:
+                st = PINE_PAUSED
+        if st != PINE_PAUSED:
+            self.kill(self.pid, signal.SIGSTOP)
+            self.paused_by = "sigstop"
+            self.log(f"PS2 pause: sigstop (after the boot {waited:.1f}s, booted {booted})")
+            return self.paused_by
+        again = 0
+        for _ in range(READBACK_TRIES):
+            self.sleep(READBACK_S)
+            back = self.status()
+            if back == PINE_PAUSED:
+                break               # it held: one read back costs the start READBACK_S
+            if back != PINE_RUNNING:
+                break
+            again += 1
+            presses += 1
+            if not (self._hotkey() and self._await(PINE_PAUSED)):
+                break
+        if self.status() == PINE_RUNNING:
+            self.kill(self.pid, signal.SIGSTOP)
+            self.paused_by = "sigstop"
+            self.log(f"PS2 pause: sigstop; the pause did not hold after {presses} presses "
+                     f"(after the boot {waited:.1f}s, booted {booted})")
+            return self.paused_by
+        self.paused_by = "hotkey"
+        self.log(f"PS2 pause: hotkey after the boot {waited:.1f}s (booted {booted}; presses {presses}, "
+                 f"pressed again {again})")
+        return self.paused_by
 
     def ensure_pine_pause(self) -> None:
         """B51: a SIGSTOP-paused PCSX2 cannot answer PINE: SIGCONT, then its own pause hotkey confirmed by PINE."""

@@ -581,20 +581,37 @@ class RtpH264Receiver(
         }
     }
 
+    /** B352: the port could not be opened (one retry): the receiver stopped; the stream screen closes in words. */
+    @Volatile
+    var onBindFailed: (() -> Unit)? = null
+
+    @Volatile
+    var bindFailed = false
+        private set
+
     private fun receiveLoop() {
         InAppCost.applyPriority(InAppCost.recvPriority())   // B312 (absent = the default priority)
+        // B352: a taken port is one retry and then words, never a fatal exception on this thread
         val localSocket =
-            DatagramSocket(
-                port
-            )
+            BindSoft.open({
+                DatagramSocket(
+                    port
+                ).also { s ->
+                    // Required only so a loss hold can expire even during a brief packet
+                    // pause. This is not a normal-path presentation buffer.
+                    s.soTimeout =
+                        2
 
-        // Required only so a loss hold can expire even during a brief packet
-        // pause. This is not a normal-path presentation buffer.
-        localSocket.soTimeout =
-            2
-
-        localSocket.receiveBufferSize =
-            2 * 1024 * 1024
+                    s.receiveBufferSize =
+                        2 * 1024 * 1024
+                }
+            })
+        if (localSocket == null) {
+            running = false
+            bindFailed = true
+            onBindFailed?.invoke()
+            return
+        }
 
         socket =
             localSocket

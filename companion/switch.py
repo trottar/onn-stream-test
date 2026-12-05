@@ -70,11 +70,24 @@ def enabled(environ: Mapping[str, str] | None = None) -> bool:
     return _cast.enabled(env) and parse(env)[0]
 
 
+# B352 (queue CY): a join that cannot start (its stream screen's socket taken, say) answers its move "failed"; with
+# `PRIVYHUB_SWITCH_FAIL_FAST=1` the first device is told at once as at the 45-s bound ("… didn't start it. The game is
+# paused here." with RESUME), not 45 s later. Absent = tonight's hub byte for byte: `cast-answer` goes on to the cast
+# plugin's own answer, which closes the move "failed" and tells nobody. Read only with PRIVYHUB_SWITCH on.
+FAIL_FAST_ENV = "PRIVYHUB_SWITCH_FAIL_FAST"
+
+
+def fail_fast_enabled(environ: Mapping[str, str] | None = None) -> bool:
+    env = os.environ if environ is None else environ
+    return (env.get(FAIL_FAST_ENV) or "").strip() == "1"
+
+
 class Switch:
-    def __init__(self, broker: Any, log: Callable[..., None]) -> None:
+    def __init__(self, broker: Any, log: Callable[..., None], environ: Mapping[str, str] | None = None) -> None:
         self.b = broker
         self._log = log
         self.capable: set[str] = set()      # devices whose polls said sw=1 (their app knows the switch)
+        self.fail_fast = fail_fast_enabled(environ)   # B352 (absent: False, tonight's hub)
 
     # ---- helpers -------------------------------------------------------------------------------------------------
 
@@ -89,7 +102,9 @@ class Switch:
         return bool(client_id) and self.b._pending_for(client_id, "move") is not None
 
     def status_field(self) -> dict[str, Any]:
-        return {"v": SWITCH_V}
+        # B352: `fail_fast` only with its line: the app answers a failed join "failed" only then (on tonight's hub
+        # that answer would close the move early and the 45-s bound would never tell the first device)
+        return {"v": SWITCH_V, "fail_fast": 1} if self.fail_fast else {"v": SWITCH_V}
 
     # ---- the gate before the plugin's own handling ----------------------------------------------------------------
 
@@ -107,6 +122,8 @@ class Switch:
             return None
         if action == "cast-switch":
             return self.switch(caller, live(), pause_keep_and_stop)
+        if action == "cast-answer" and self.fail_fast:
+            return self.answer_fail_fast(caller, q("request"), q("answer"), q("text"))
         if action == "cast-targets" and q("all") == "1":
             return self.targets(caller)
         if action in OWNER_ONLY or action in SILENT_FROM_OTHERS:
@@ -173,6 +190,28 @@ class Switch:
             return {"ok": True, "plugin": "games", "switch": req.id, "move": req.id, "state": "picked",
                     "game_id": req.game_id, "title": req.title, "bound_s": _cast.MOVE_S,
                     "text": f"Switching {req.title} here…"}
+
+    # ---- B352: a join that could not start gives the game back at once --------------------------------------------
+
+    def answer_fail_fast(self, caller: Any, request_id: str, answer: str, text: str) -> dict[str, Any] | None:
+        """None = the cast plugin's own answer (anything but an open move to the caller answered "failed")."""
+        b = self.b
+        with b._lock:
+            if not caller.paired or answer in ("started", "cancelled"):
+                return None
+            b._expire()
+            req = b._requests.get(request_id)
+            if req is None or req.kind != "move" or req.to_id != caller.client_id or req.closed_at is not None:
+                return None
+            out = b.answer(caller, request_id, "failed", "")
+            words = f"{req.to_name or 'The other device'} didn't start it. The game is paused here."
+            req.text = words
+            b._notice(req.from_id, "move_failed", words, req.id, resume=True)
+            self._row("switch_join_failed", request=req.id, from_class=req.from_cls, from_name=req.from_name,
+                      to_class=req.to_cls, to_name=req.to_name)
+            out = dict(out)
+            out["text"] = words
+            return out
 
     # ---- the target list with reasons ---------------------------------------------------------------------------
 
