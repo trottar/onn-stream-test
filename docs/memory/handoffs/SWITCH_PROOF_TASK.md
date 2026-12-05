@@ -54,3 +54,19 @@ CAST_ON_TASK.md moved them (twenty-two → twenty-three). "Should the devices ke
 
 ## SWITCH_ON
 (Written by session A at the user's word.)
+Done 2026-12-05 by session A at the user's "I want all on" (12-05), each line by its own check, in the same run as part
+one (`evidence/SWITCH_PROOF_AND_ON_2026-12-05.md`). The prompt replaced this file's `switch-proof.conf` with one proof
+drop-in for all three lines, `all-on-proof.conf`. Part one: 10/11 cases as written (not met: the app's screens — the menu
+bar stale after a switch until REFRESH; END's own Switch here joined twice and crashed the app).
+- **Kept:** `PRIVYHUB_SWITCH=1` (`switch.conf`: every owner-only call refused from a non-owner with the game untouched;
+  Switch here joined both ways by the hub's rows; a switch that never started gave the game back with RESUME),
+  `PRIVYHUB_STALL_STALE=1` (`stall-stale.conf`: its tests and B347's replay, no journal error in the run),
+  `PRIVYHUB_PS2_READY_CHECK=1` (`ps2-ready-check.conf`: the PS2 quick-restart case met).
+- `all-on-proof.conf` out (`~/privyhub_dropins_off/all-on-proof.conf.2026-12-05`) and the three in, in one change;
+  daemon-reload; ONE restart 06:03:00Z with nobody playing (no one at a TV to tell); **25** lines read back, `status`
+  `cast` carries `switch`, no journal error.
+- The counts moved once, 22 → 25, everywhere CAST_ON_TASK.md moved them (the record lists each, before and after); the
+  suites once each OK; no old count left.
+- **Off (any line):** its drop-in to `~/privyhub_dropins_off/<name>.<date>`, daemon-reload, one restart with nobody
+  playing, the counts put back.
+- Part two (the three devices) still waits for the user's "ready"; the devices' builds are not changed by this.

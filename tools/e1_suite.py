@@ -210,9 +210,16 @@ OVERLAY_HOME = "PRIVYHUB_OVERLAY_HOME_START=1"
 # Play on TV, Move a running game, the take-it-over-or-leave-it question and the PS2 start wait, through its own drop-in
 # (cast.conf); the twenty-second line: the adopted environ is exactly these twenty-two names
 CAST = "PRIVYHUB_CAST=1"
+# SWITCH_ON (2026-12-05, the user's "I want all on", each line by its own check; evidence/SWITCH_PROOF_AND_ON_2026-12-05.md):
+# B346's Switch here between any paired devices and the owner-only calls (switch.conf), B347's stale stall bound
+# (stall-stale.conf) and B348's PS2 ready check (ps2-ready-check.conf); the twenty-third, twenty-fourth and twenty-fifth
+# lines: the adopted environ is exactly these twenty-five names
+SWITCH = "PRIVYHUB_SWITCH=1"
+STALL_STALE = "PRIVYHUB_STALL_STALE=1"
+PS2_READY_CHECK = "PRIVYHUB_PS2_READY_CHECK=1"
 ADOPTED = sorted([LIVE, INDEX, SNES_CORE, RECOVERY, SNES_CAPTURE, OVERLAY, IDENTITY, AUDIO_CODEC, LINK_REPORT,
                   LINK_RECOVERY, RESTART_FAST, RESTART_FAST_UNLOCK, REMOTE, STEP_IN_PLACE, VOD_LOG, PS2, N64, GAMECUBE,
-                  STEP_HOLD, SHOWN_PACE, PRESS_TIMING, CAST])
+                  STEP_HOLD, SHOWN_PACE, PRESS_TIMING, CAST, SWITCH, STALL_STALE, PS2_READY_CHECK])
 FLAG_NAMES = ["PRIVYHUB_ADAPTIVE_BITRATE_INJECT", "PRIVYHUB_ADAPTIVE_BITRATE_TOP", "PRIVYHUB_PS1_LOOK",
               "PRIVYHUB_NATIVE_PROFILE_ID", "PRIVYHUB_FEC_SCHEME"]
 RA_CFG = Path.home() / ".config/retroarch/config"

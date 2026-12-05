@@ -139,7 +139,7 @@ class Register(b208.Made):
     def setUp(self):
         drop = self.tmp / "dropins"
         drop.mkdir(exist_ok=True)
-        for i in range(22):
+        for i in range(25):
             (drop / f"line{i:02d}.conf").write_text(f"[Service]\nEnvironment=PRIVYHUB_LINE{i:02d}=1\n")
         self.saved = self.pag._find_title
         self.pag._find_title = lambda system, words: {"game": "madeup" + self.code.lower(), "title": "",

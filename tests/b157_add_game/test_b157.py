@@ -136,8 +136,8 @@ class SoloReads(unittest.TestCase):
         self.hub = made_up_hub.MadeUpHub([{"id": "mg_1", "players": 2, "title": "", "game": "madeupgame1"},
                                           {"id": "mg_2", "players": 2, "title": "", "game": "madeupgame2"}])
         self.env["PRIVYHUB_ADD_GAME_HUB"] = self.hub.url
-        (self.tmp / "dropins").mkdir()                       # never the hub's own: twenty-two made-up lines
-        for i in range(22):
+        (self.tmp / "dropins").mkdir()                       # never the hub's own: twenty-five made-up lines
+        for i in range(25):
             (self.tmp / "dropins" / f"line{i:02d}.conf").write_text(f"[Service]\nEnvironment=PRIVYHUB_LINE{i:02d}=1\n")
         self.old = {k: os.environ.get(k) for k in self.env}
         os.environ.update(self.env)
@@ -200,7 +200,7 @@ class SoloReads(unittest.TestCase):
     def test_lines_then_waiting(self):
         rc, text = _tool("solo", "T93")
         self.assertEqual(rc, 3)
-        self.assertEqual(len(list((self.tmp / "dropins").glob("*.conf"))), 24)      # the two flags, made-up folder
+        self.assertEqual(len(list((self.tmp / "dropins").glob("*.conf"))), 27)      # the two flags, made-up folder
         self.assertTrue(all(ln.startswith(("YOU, now:", "solo T93: WAITING")) for ln in text.strip().splitlines()))
 
     def test_pass(self):
@@ -250,7 +250,7 @@ class SoloReads(unittest.TestCase):
             srv.shutdown()
         self.assertEqual(rc, 2, text)
         self.assertIn("stream is up", text)
-        self.assertEqual(len(list((self.tmp / "dropins").glob("*.conf"))), 22)
+        self.assertEqual(len(list((self.tmp / "dropins").glob("*.conf"))), 25)
 
     def test_each_bar(self):
         for kw, cell in (({"seconds": (1.2, 1.8, 1.25, 1.3)}, "every planned switch's seconds"),
@@ -279,7 +279,7 @@ class BarsAndGuard(unittest.TestCase):
         self.assertEqual((B["ended_within_s"], B["ended_after_load_s"], B["prepare_s_max"]), (2.0, 8.0, 6.0))
         self.assertEqual((B["wrong_class_max"], B["other_as_screen_max"], B["places_wrong_max"]), (0, 0, 0))
         self.assertEqual((B["unknown_share_max"], B["paused_reads_min"]), (0.105, 5))
-        self.assertEqual((B["flag_lines_task"], B["flag_lines_found"]), (24, 22))
+        self.assertEqual((B["flag_lines_task"], B["flag_lines_found"]), (27, 25))
         self.assertEqual(B["margin_needed_min"], 0.0796)
         rules = Path.home() / "privyhub_h7" / "rules"                 # read only, where the hub keeps them
         specs = [json.loads(p.read_text()) for p in rules.glob("*.endscreen.json")] if rules.is_dir() else []

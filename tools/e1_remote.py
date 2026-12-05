@@ -165,7 +165,7 @@ def read_control_peers() -> dict[str, Any]:
 
 def preflight_remote(environ_has: Callable[[str], bool], adb_devices: Callable[[], str],
                      adopted: tuple[str, ...] | list[str] = ()) -> dict[str, Any]:
-    # G-A2: the callers pass the home row's adopted set (e1_suite.ADOPTED, twenty-one lines since the two measuring switches, 2026-11-30; twenty-two with the cast, 2026-12-05); each must be read back too
+    # G-A2: the callers pass the home row's adopted set (e1_suite.ADOPTED, twenty-one lines since the two measuring switches, 2026-11-30; twenty-two with the cast, 2026-12-05; twenty-five with the switch, the stale-stall bound and the PS2 ready check, 2026-12-05); each must be read back too
     need = list(REQUIRED_FLAGS) + [kv for kv in adopted if kv not in REQUIRED_FLAGS]
     d = {
         "flags": {kv: environ_has(kv) for kv in need},
