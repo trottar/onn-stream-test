@@ -113,9 +113,12 @@ PKG = "com.safeiot.privyhub"
 # evidence/ONN_OVERLAY_IN_APP_2026-12-03b.md): build 6b7a1d66 / 389 (kept at PrivyHub/app/build/one_build_6b7a1d66/)
 # replaced F's b35e7179... (kept at ~/onn_overlay_work4/F_app-debug_248b88a4.apk); no debug.privyhub.* property set;
 # the app's stored setting "Use PrivyHub's own connection" on; the Tailscale app on the onn off
-EXPECT_APK = "cb1500bcfa8e51314ac75f0fa33b8ec09240c8dc0d5c1a8286b22f14b4b55bd8"
+# CAST_SITTING_2 (2026-12-05, the user's yes: "worked really nice"; evidence/CAST_SITTING_2_2026-12-04.md): build da340162 / 413
+# (B332-B336 + B340, armeabi-v7a, kept at PrivyHub/app/build/cast_sitting_da340162/) replaced 6b7a1d66's cb1500bc...
+# (kept at PrivyHub/app/build/one_build_6b7a1d66/); no debug.privyhub.* property set; "Use PrivyHub's own connection" on
+EXPECT_APK = "768e26bb97cd4be20f3057062d50da1961934848f84385f3b37821175390d32a"
 # B306 (queue CO): the pin's build as the app names itself (its heartbeat's `app_version`): moves with EXPECT_APK
-EXPECT_APK_VERSION = "6b7a1d66"
+EXPECT_APK_VERSION = "da340162"
 LIVE = "PRIVYHUB_ADAPTIVE_BITRATE_MODE=live"
 # E3-S6A (adopted 2026-10-07): the cached guide index through its own drop-in, epg-index.conf; the adopted environ
 # is exactly these two names, at every precondition and teardown
@@ -203,9 +206,13 @@ HOME_TRIAL = "PRIVYHUB_HOME_TRIAL=fec"
 # the user's word, 2026-12-03 (OVERLAY_HOME_OFF, evidence/OVERLAY_HOME_OFF_2026-12-03.md: the tablet's streams got worse):
 # out of ADOPTED, the constant kept for the way back; the environ is exactly twenty-one names
 OVERLAY_HOME = "PRIVYHUB_OVERLAY_HOME_START=1"
+# CAST_ON (2026-12-05, the user's "Yes" at the cast sitting; evidence/CAST_SITTING_2_2026-12-04.md): B332-B336 + B340's
+# Play on TV, Move a running game, the take-it-over-or-leave-it question and the PS2 start wait, through its own drop-in
+# (cast.conf); the twenty-second line: the adopted environ is exactly these twenty-two names
+CAST = "PRIVYHUB_CAST=1"
 ADOPTED = sorted([LIVE, INDEX, SNES_CORE, RECOVERY, SNES_CAPTURE, OVERLAY, IDENTITY, AUDIO_CODEC, LINK_REPORT,
                   LINK_RECOVERY, RESTART_FAST, RESTART_FAST_UNLOCK, REMOTE, STEP_IN_PLACE, VOD_LOG, PS2, N64, GAMECUBE,
-                  STEP_HOLD, SHOWN_PACE, PRESS_TIMING])
+                  STEP_HOLD, SHOWN_PACE, PRESS_TIMING, CAST])
 FLAG_NAMES = ["PRIVYHUB_ADAPTIVE_BITRATE_INJECT", "PRIVYHUB_ADAPTIVE_BITRATE_TOP", "PRIVYHUB_PS1_LOOK",
               "PRIVYHUB_NATIVE_PROFILE_ID", "PRIVYHUB_FEC_SCHEME"]
 RA_CFG = Path.home() / ".config/retroarch/config"

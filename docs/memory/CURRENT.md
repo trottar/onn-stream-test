@@ -13,7 +13,7 @@ Headings are fixed by `tools/check_memory_health.py`; do not rename. The history
 
 **Phase H CLOSED at its checkpoint 2026-11-09** on the user's "Close H" (`evidence/H5_CHECKPOINT_2026-11-09.md`).
 **H6 (feature parity) OPEN**: the first parity queue met (B76-B81, B84-B92; HOME-12V); its rest on the user's pick. The G track CLOSED (G9, 2026-11-07). Phase E stays ACTIVE (E1 FROZEN,
-E2 MEASURED, E3 / E4 CLOSED). The adopted environ is **TWENTY-ONE lines** (the two measuring switches, 2026-11-30). APK **E `990770b1…`** on the onn with `frame_pace` 1, the user's choice 2026-11-30 (ONN_FRAME_PACE; the rule not settled).
+E2 MEASURED, E3 / E4 CLOSED). The adopted environ is **TWENTY-TWO lines** (the two measuring switches, 2026-11-30; the cast, 2026-12-05). APK **E `990770b1…`** on the onn with `frame_pace` 1, the user's choice 2026-11-30 (ONN_FRAME_PACE; the rule not settled).
 **H7 (PrivyParty) OPEN**: hub side since 2026-11-11; PC side in a separate repo (`docs/ROADMAP.md` §H7, §PrivyParty).
 **G6 (the tablet handheld) OPEN** 2026-11-19 at secondary priority: G6-S1 met (`architecture/G6_HANDHELD_PLAN_2026-11-19.md`).
 
@@ -27,9 +27,9 @@ E2 MEASURED, E3 / E4 CLOSED). The adopted environ is **TWENTY-ONE lines** (the t
 
 ## Verified State
 
-**The twenty-one lines: rows 1-21; row 22, the home trial, off since 2026-12-03 (HOME_TRIAL_OFF), and row 23, the overlay-home start, off since 2026-12-03 (OVERLAY_HOME_OFF), kept as history.** Each one is
+**The twenty-two lines: rows 1-21 and row 24 (the cast, on since 2026-12-05); row 22, the home trial, off since 2026-12-03 (HOME_TRIAL_OFF), and row 23, the overlay-home start, off since 2026-12-03 (OVERLAY_HOME_OFF), kept as history.** Each one is
 its own drop-in under `~/.config/systemd/user/privyhub-companion.service.d/`. `tools/e1_suite.py` `ADOPTED` lists the
-same twenty-one, and
+same twenty-two, and
 `e3_state.py --check` reads them back.
 
 | # | Line | Drop-in | Gate (record) |
@@ -57,6 +57,7 @@ same twenty-one, and
 | 21 | `PRIVYHUB_PRESS_TIMING=1` | `press-timing.conf` | B234, kept at the user's "Keep" (same) |
 | 22 | `PRIVYHUB_HOME_TRIAL=fec` | `home-trial.conf` | B266, **a test in progress, not an adoption**: one arm drawn a direct-path tv session; read by `session_review.py trial` (`HOME_TRIAL_ON_2026-12-01`) — **off, 2026-12-03, at the user's word** (`HOME_TRIAL_OFF_2026-12-03`; not decided: 3 draws, "not yet"; its rows and state kept) |
 | 23 | `PRIVYHUB_OVERLAY_HOME_START=1` | `overlay-home.conf` | B289 + B305, at the user's word, 2026-12-03 (`OVERLAY_HOME_ON_2026-12-03`): an overlay session the hub reads as at home starts at the home rung — **off, 2026-12-03, at the user's word** (`OVERLAY_HOME_OFF_2026-12-03`: the tablet's streams got worse the evening it went on; the TV box's user saw no difference; B305's read stays built) |
+| 24 | `PRIVYHUB_CAST=1` | `cast.conf` | B332-B336 + B340, at the user's "Yes" at the cast sitting, 2026-12-05 (`CAST_SITTING_2_2026-12-04`; `handoffs/CAST_ON_TASK.md`): Play on TV, Move a running game, the take-it-over-or-leave-it question, the PS2 start wait; the twenty-second line |
 
 Records under `evidence/`. Line 10 implies the input hold, B6, B8, the `state` path, the stall signal and resume (B33
 live inside it); line 13 acts only on a remote-class session (floor start and climb, remote ladder, 7000 cap, WAN

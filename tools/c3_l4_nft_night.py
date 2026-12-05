@@ -149,7 +149,10 @@ PKG = "com.safeiot.privyhub"
 # evidence/ONN_OVERLAY_IN_APP_2026-12-03b.md): build 6b7a1d66 / 389 (kept at PrivyHub/app/build/one_build_6b7a1d66/)
 # replaced F's b35e7179... (kept at ~/onn_overlay_work4/F_app-debug_248b88a4.apk); no debug.privyhub.* property set;
 # the app's stored setting "Use PrivyHub's own connection" on; the Tailscale app on the onn off
-ADOPTED_APK_SHA256 = "cb1500bcfa8e51314ac75f0fa33b8ec09240c8dc0d5c1a8286b22f14b4b55bd8"
+# CAST_SITTING_2 (2026-12-05, the user's yes: "worked really nice"; evidence/CAST_SITTING_2_2026-12-04.md): build da340162 / 413
+# (B332-B336 + B340, armeabi-v7a, kept at PrivyHub/app/build/cast_sitting_da340162/) replaced 6b7a1d66's cb1500bc...
+# (kept at PrivyHub/app/build/one_build_6b7a1d66/); no debug.privyhub.* property set; "Use PrivyHub's own connection" on
+ADOPTED_APK_SHA256 = "768e26bb97cd4be20f3057062d50da1961934848f84385f3b37821175390d32a"
 REFERENCE_PROFILE = "native_game_720p60_reference"
 MODE_ENV = "PRIVYHUB_ADAPTIVE_BITRATE_MODE"
 # C3-L4-D1 (2026-10-01): live is the companion's default through the systemd drop-in
