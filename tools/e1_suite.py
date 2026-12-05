@@ -217,9 +217,16 @@ CAST = "PRIVYHUB_CAST=1"
 SWITCH = "PRIVYHUB_SWITCH=1"
 STALL_STALE = "PRIVYHUB_STALL_STALE=1"
 PS2_READY_CHECK = "PRIVYHUB_PS2_READY_CHECK=1"
+# SWITCH_FAST_KEEP (2026-12-05, the user's "keep all", each line by its own check; evidence/SWITCH_FAST_PROOF_2026-12-05.md):
+# B352's fail-fast give-back of a switch whose join could not start (switch-fail-fast.conf) and B353's PS2 start pause
+# after the boot line (ps2-boot-wait.conf); the twenty-sixth and twenty-seventh lines: the adopted environ is exactly
+# these twenty-seven names (B356's in-flight word and B357's two cuts stay out: their checks were not met)
+SWITCH_FAIL_FAST = "PRIVYHUB_SWITCH_FAIL_FAST=1"
+PS2_BOOT_WAIT = "PRIVYHUB_PS2_BOOT_WAIT=1"
 ADOPTED = sorted([LIVE, INDEX, SNES_CORE, RECOVERY, SNES_CAPTURE, OVERLAY, IDENTITY, AUDIO_CODEC, LINK_REPORT,
                   LINK_RECOVERY, RESTART_FAST, RESTART_FAST_UNLOCK, REMOTE, STEP_IN_PLACE, VOD_LOG, PS2, N64, GAMECUBE,
-                  STEP_HOLD, SHOWN_PACE, PRESS_TIMING, CAST, SWITCH, STALL_STALE, PS2_READY_CHECK])
+                  STEP_HOLD, SHOWN_PACE, PRESS_TIMING, CAST, SWITCH, STALL_STALE, PS2_READY_CHECK, SWITCH_FAIL_FAST,
+                  PS2_BOOT_WAIT])
 FLAG_NAMES = ["PRIVYHUB_ADAPTIVE_BITRATE_INJECT", "PRIVYHUB_ADAPTIVE_BITRATE_TOP", "PRIVYHUB_PS1_LOOK",
               "PRIVYHUB_NATIVE_PROFILE_ID", "PRIVYHUB_FEC_SCHEME"]
 RA_CFG = Path.home() / ".config/retroarch/config"

@@ -13,7 +13,7 @@ Headings are fixed by `tools/check_memory_health.py`; do not rename. The history
 
 **Phase H CLOSED at its checkpoint 2026-11-09** on the user's "Close H" (`evidence/H5_CHECKPOINT_2026-11-09.md`).
 **H6 (feature parity) OPEN**: the first parity queue met (B76-B81, B84-B92; HOME-12V); its rest on the user's pick. The G track CLOSED (G9, 2026-11-07). Phase E stays ACTIVE (E1 FROZEN,
-E2 MEASURED, E3 / E4 CLOSED). The adopted environ is **TWENTY-FIVE lines** (the two measuring switches, 2026-11-30; the cast, 2026-12-05; the switch, the stale-stall bound and the PS2 ready check, 2026-12-05). APK on the TV box (the onn) **`768e26bb…`** (`da340162` / 413, armeabi-v7a), kept on the user's word 2026-12-05 (`evidence/CAST_SITTING_2_2026-12-04.md`; every `debug.privyhub.*` read empty, so `frame_pace` is no longer set); the tablet and the phone `50440982…` (`ff6245c3` / 412, arm64-v8a; B344, 2026-12-05).
+E2 MEASURED, E3 / E4 CLOSED). The adopted environ is **TWENTY-SEVEN lines** (the two measuring switches, 2026-11-30; the cast, 2026-12-05; the switch, the stale-stall bound and the PS2 ready check, 2026-12-05; the switch's fail-fast give-back and the PS2 boot wait, 2026-12-05, `evidence/SWITCH_FAST_PROOF_2026-12-05.md`). APK on the TV box (the onn) **`768e26bb…`** (`da340162` / 413, armeabi-v7a), kept on the user's word 2026-12-05 (`evidence/CAST_SITTING_2_2026-12-04.md`; every `debug.privyhub.*` read empty, so `frame_pace` is no longer set); the tablet and the phone `50440982…` (`ff6245c3` / 412, arm64-v8a; B344, 2026-12-05).
 **H7 (PrivyParty) OPEN**: hub side since 2026-11-11; PC side in a separate repo (`docs/ROADMAP.md` §H7, §PrivyParty).
 **G6 (the tablet handheld) OPEN** 2026-11-19 at secondary priority: G6-S1 met (`architecture/G6_HANDHELD_PLAN_2026-11-19.md`).
 
@@ -27,9 +27,9 @@ E2 MEASURED, E3 / E4 CLOSED). The adopted environ is **TWENTY-FIVE lines** (the 
 
 ## Verified State
 
-**The twenty-five lines: rows 1-21, row 24 (the cast, on since 2026-12-05) and rows 25-27 (the switch, the stale-stall bound, the PS2 ready check, on since 2026-12-05); row 22, the home trial, off since 2026-12-03 (HOME_TRIAL_OFF), and row 23, the overlay-home start, off since 2026-12-03 (OVERLAY_HOME_OFF), kept as history.** Each one is
+**The twenty-seven lines: rows 1-21, row 24 (the cast, on since 2026-12-05), rows 25-27 (the switch, the stale-stall bound, the PS2 ready check, on since 2026-12-05) and rows 28-29 (the switch's fail-fast give-back, the PS2 boot wait, on since 2026-12-05); row 22, the home trial, off since 2026-12-03 (HOME_TRIAL_OFF), and row 23, the overlay-home start, off since 2026-12-03 (OVERLAY_HOME_OFF), kept as history.** Each one is
 its own drop-in under `~/.config/systemd/user/privyhub-companion.service.d/`. `tools/e1_suite.py` `ADOPTED` lists the
-same twenty-five, and
+same twenty-seven, and
 `e3_state.py --check` reads them back.
 
 | # | Line | Drop-in | Gate (record) |
@@ -61,6 +61,8 @@ same twenty-five, and
 | 25 | `PRIVYHUB_SWITCH=1` | `switch.conf` | B346, at the user's "I want all on" (each line by its own check), 2026-12-05 (`SWITCH_PROOF_AND_ON_2026-12-05`; `handoffs/SWITCH_PROOF_TASK.md` SWITCH_ON): Switch here between any paired devices; stop, SAVE, LOAD, the disc and the other owner-only calls refused in words from a device that does not own the game; the target list with reasons; the twenty-third line |
 | 26 | `PRIVYHUB_STALL_STALE=1` | `stall-stale.conf` | B347, the same word (on its tests and B347's replay; no error from it in the proof's journal): a stall describing a silence that began before the last resume is not a new pause for 0.5 s; the twenty-fourth line |
 | 27 | `PRIVYHUB_PS2_READY_CHECK=1` | `ps2-ready-check.conf` | B348, the same word (the PS2 quick-restart case met in the proof): a PS2 load that finds PCSX2 running pauses it first, or says "The game is still starting. Try again in a moment."; the twenty-fifth line |
+| 28 | `PRIVYHUB_SWITCH_FAIL_FAST=1` | `switch-fail-fast.conf` | B352, at the user's "keep all" (each line by its own check), 2026-12-05 (`SWITCH_FAST_PROOF_2026-12-05`; `handoffs/SWITCH_FAST_PROOF_TASK.md` step 7): a switch whose join cannot start (its video port taken) gives the game back to the first device at once with words and RESUME (`switch_join_failed`), not at the 45-s bound; the twenty-sixth line |
+| 29 | `PRIVYHUB_PS2_BOOT_WAIT=1` | `ps2-boot-wait.conf` | B353, the same word (the PS2 quick start met twice in the proof): a PS2 start's pause is pressed after PCSX2's "ELF Loading" boot line, one press, so no "paused first" at the load; the twenty-seventh line |
 
 Records under `evidence/`. Line 10 implies the input hold, B6, B8, the `state` path, the stall signal and resume (B33
 live inside it); line 13 acts only on a remote-class session (floor start and climb, remote ladder, 7000 cap, WAN
