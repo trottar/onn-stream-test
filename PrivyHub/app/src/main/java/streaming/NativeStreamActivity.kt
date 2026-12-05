@@ -3507,10 +3507,12 @@ open class NativeStreamActivity :
 
             try {
                 // B3: the Wi-Fi link fields (null sampler = today: no key)
-                httpPost(
+                val answer = httpPost(
                     address + (linkSampler?.current()?.query() ?: ""),
                     readTimeoutMs = 1_500
                 )
+                // B356: the hub no longer lets this device own the game: closed with words at the first such answer
+                notOwnerCloses(answer)
             } catch (_: Exception) {
                 // A heartbeat that cannot be delivered is itself the
                 // symptom; it must never disturb gameplay.
@@ -3953,6 +3955,12 @@ open class NativeStreamActivity :
                         response
                     )
 
+                // B356: a ready answered not_owner closes this screen with words at once (before: retried, 22 s)
+                if (Cast.notOwnerAnswer(json.optString("ignored", ""))) {
+                    cannotStart(Cast.notOwnerWords(json.optString("owner_name", "")), "not_owner")
+                    return@thread
+                }
+
                 if (
                     !json.optBoolean(
                         "released",
@@ -4190,10 +4198,33 @@ open class NativeStreamActivity :
 
 
     private fun requiredCleanTicks(): Int {
+        // B357: a join (a move's or a switch's stream, EXTRA_CAST_MOVE) resumes after the recovery's three clean ticks;
+        // debug.privyhub.join_gate=0 = six, as a fresh start keeps (and as every stream before)
+        if (!recoveryActive && castJoinGate) {
+            return Cast.readyCleanTicks(recovery = false, join = true, gateOn = true)
+        }
         return if (recoveryActive) {
             RECOVERY_CLEAN_TICKS
         } else {
             STABILIZATION_CLEAN_TICKS
+        }
+    }
+
+    // B357: read once: this stream is a join and the property does not turn the join's gate off
+    private val castJoinGate: Boolean by lazy {
+        intent.getStringExtra(EXTRA_CAST_MOVE).orEmpty().isNotEmpty() && Cast.joinGateFromSystem()
+    }
+
+    /** B356: a heartbeat's answer `ignored: not_owner` (the hub's switch): this screen closes with words, once. */
+    private fun notOwnerCloses(answer: String?) {
+        if (answer.isNullOrEmpty() || !answer.contains("not_owner")) return
+        try {
+            val json = JSONObject(answer)
+            if (Cast.notOwnerAnswer(json.optString("ignored", ""))) {
+                cannotStart(Cast.notOwnerWords(json.optString("owner_name", "")), "not_owner")
+            }
+        } catch (_: Exception) {
+            // not an answer this reads
         }
     }
 

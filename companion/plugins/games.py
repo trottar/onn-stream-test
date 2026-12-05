@@ -3465,7 +3465,7 @@ class GamesPlugin:
             if _cast is not None and getattr(self, "_cast_broker", None) is not None:
                 payload["cast"] = self._cast_broker.status_field(_cast.current_caller())
                 if _switch is not None and getattr(self, "_switch", None) is not None:   # B346 (absent: no key)
-                    payload["cast"]["switch"] = self._switch.status_field()
+                    payload["cast"]["switch"] = self._switch.status_field(payload["cast"])   # B356: lines only
             return payload
 
         # B80: remember a PS2 title's patch toggles (read at its next launch)
@@ -3511,7 +3511,7 @@ class GamesPlugin:
             if _cast is not None and getattr(self, "_cast_broker", None) is not None:
                 payload["cast"] = self._cast_broker.status_field(_cast.current_caller())
                 if _switch is not None and getattr(self, "_switch", None) is not None:   # B346 (absent: no key)
-                    payload["cast"]["switch"] = self._switch.status_field()
+                    payload["cast"]["switch"] = self._switch.status_field(payload["cast"])   # B356: lines only
             return payload
 
 
@@ -3739,8 +3739,12 @@ class GamesPlugin:
 
         # B346: Switch here, the target list with reasons, and the owner-only calls (PRIVYHUB_SWITCH=1; absent: today)
         if _switch is not None and getattr(self, "_switch", None) is not None:
-            switched = self._switch.before_post(_cast.current_caller(), action, query, self._live_session,
-                                                self._cast_pause_keep_and_stop)
+            switched = self._switch.before_post(
+                _cast.current_caller(), action, query, self._live_session, self._cast_pause_keep_and_stop,
+                # B356 / B357: used only under PRIVYHUB_SWITCH_INFLIGHT / _SAVE_ASIDE / _ONE_CALL (absent: unread)
+                discard_kept=self._emulator.discard_recovery_state, pause_and_stop=self._cast_pause_and_stop,
+                keep=self._emulator.save_recovery_state,
+                join=lambda who, gid: self._cast_join(who, gid, client_ip, owns_now=False))
             if switched is not None:
                 return switched
 
@@ -4474,6 +4478,9 @@ class GamesPlugin:
                 raise RuntimeError(
                     "Native stream is not active; gameplay remains paused."
                 )
+            # B357: a switch's device is never resumed before the kept save beside it ends (SAVE_ASIDE only)
+            if _switch is not None and getattr(self, "_switch", None) is not None and self._switch.save_aside:
+                self._switch.before_resume(_cast.current_caller())
 
             # B8: a ready while a hold's stall-owned pause stands: the hold's rewind and resume first (the core paused)
             if _hold_ownership is not None and self._recovery._input_hold_b8 is not None:
@@ -4686,18 +4693,35 @@ class GamesPlugin:
             pass
         return kept
 
+    def _cast_pause_and_stop(self) -> dict[str, Any]:
+        """B357 (PRIVYHUB_SWITCH_SAVE_ASIDE=1 only): a switch's pause and the stream down, the kept save left to run
+        beside it (`switch.Switch._keep_aside`). Answers the status the pause left."""
+        self._recovery.session_ended()
+        self._adaptive_bitrate_session_ended()
+        status = self._emulator.status()
+        if status.get("active", False) and not status.get("paused", False):
+            status = self._emulator.pause()
+        try:
+            self._native_stream.stop()
+        except Exception:
+            pass
+        return status
+
     def _cast_join(self, caller: Any, game_id: str, client_ip: str, owns_now: bool) -> dict[str, Any]:
         """B336: a move's device "launching" the moved game joins the kept, paused game: its own pads for the
         controller, the paused handoff answered as a launch's, nothing started, restarted or loaded. Its stream start
         and `native-stream-ready` then resume it (the move done there)."""
-        status = self._emulator.status()
+        # B357: a switch whose kept save still runs answers from the pause's status (absent / no save running: today)
+        aside = (self._switch.join_status(caller)
+                 if _switch is not None and getattr(self, "_switch", None) is not None else None)
+        status = aside if aside is not None else self._emulator.status()
         if not status.get("active", False):
             raise RuntimeError(_cast.GONE_WORDS)
         try:
             self._native_stream.ensure_game_controller(client_ip)
         except Exception as exc:
             raise RuntimeError("The hub couldn't set up this device's controllers. Try again.") from exc
-        if not status.get("paused", False):
+        if not status.get("paused", False) and aside is None:
             status = self._emulator.pause()
         if owns_now:                       # the same title taken over by the question's answer: this device's now
             self._cast_broker.on_launched(caller, game_id)

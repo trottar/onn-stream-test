@@ -38,6 +38,8 @@ object Cast {
         val fromName: String,
         val cancelS: Int,
         val text: String,
+        /** B356: the hub's `switch: 1` on a Switch here's own move (PRIVYHUB_SWITCH_INFLIGHT); false = a move's. */
+        val switch: Boolean = false,
     )
 
     data class Notice(val kind: String, val text: String, val request: String?, val resume: Boolean, val ageS: Double)
@@ -406,4 +408,66 @@ object Cast {
         /** The menu is in front again (the stream screen closed, or never came). */
         fun menuBack() { openedAtMs = -1L }
     }
+
+    // ---- B356 (queue CZ): a switch in flight; shown only when the hub's `cast.switch` says `inflight` --------------
+
+    /** The hub has PRIVYHUB_SWITCH_INFLIGHT (its `cast.switch.inflight` = 1). */
+    fun inflightOffered(switchOn: Boolean, inflight: Int): Boolean = switchOn && inflight == 1
+
+    /** With the in-flight hub the owner word is read every listener tick (one second), not every second tick. */
+    fun ownerReadMs(inflight: Boolean): Long = if (inflight) POLL_MS else OWNER_READ_MS
+
+    fun ownerReadDue(switchOn: Boolean, running: Boolean, sinceLastMs: Long, inflight: Boolean): Boolean =
+        switchOn && running && sinceLastMs >= ownerReadMs(inflight)
+
+    /** The status's moving word (`cast.switch.moving.here`): "away" = this device's game is going to [toName] —
+     *  the bar shows "Playing on <name>" / SWITCH HERE at once, whatever the owner word still says. */
+    fun shownWithMoving(word: OwnerWord, here: String?, toName: String?): OwnerWord =
+        if (here == "away" && word.active) word.copy(ownedHere = false, ownerName = toName?.ifBlank { null } ?: "another device")
+        else word
+
+    /** A notice that changes the owner redraws the bar from it at once (no read first): the proof's 4.7 / 5.5 s. */
+    fun redrawOnNotice(switchOn: Boolean, n: Notice): Boolean = switchOn && noticeChangesOwner(n)
+
+    /** A pickup is joined unless it is a switch's own move that this run of the app did not press for (a restarted
+     *  app's first poll handing it back: the proof's second join). A move's or a cast's pickup: as before. */
+    fun pickupJoins(p: Pickup, pressedThisRun: Set<String>): Boolean =
+        !(p.kind == "move" && p.switch && p.request !in pressedThisRun)
+
+    /** The hub's answer to a stream report from a device that no longer owns the game (`ignored: not_owner`). */
+    fun notOwnerAnswer(ignored: String?): Boolean = ignored == "not_owner"
+
+    /** The words a stream screen closes with at the first not_owner answer (a start, a heartbeat or a ready). */
+    fun notOwnerWords(ownerName: String?): String =
+        refusedStreamWords(if (ownerName.isNullOrBlank()) "another device" else ownerName)
+
+    // ---- B357 (queue CZ): a faster switch -----------------------------------------------------------------------------
+
+    /** The hub's switch answer carries the join (PRIVYHUB_SWITCH_ONE_CALL; `cast.switch.one_call` = 1). */
+    fun oneCallOffered(switchOn: Boolean, oneCall: Int): Boolean = switchOn && oneCall == 1
+
+    /** The join's answer is taken from the switch's own answer only when the hub says one_call and sent a join. */
+    fun usesJoinInAnswer(oneCall: Boolean, hasJoin: Boolean): Boolean = oneCall && hasJoin
+
+    /** The ready gate on a join: the game was running smoothly a moment ago, so three clean ticks (the recovery's own
+     *  count, the same checks); a fresh start keeps six. `debug.privyhub.join_gate=0` turns it off (six on a join). */
+    const val JOIN_GATE_PROPERTY = "debug.privyhub.join_gate"
+    const val READY_TICKS_FRESH = 6
+    const val READY_TICKS_JOIN = 3
+
+    fun joinGateOn(property: String?): Boolean = property?.trim() != "0"
+
+    fun readyCleanTicks(recovery: Boolean, join: Boolean, gateOn: Boolean): Int = when {
+        recovery -> READY_TICKS_JOIN            // the recovery's own count, as today
+        join && gateOn -> READY_TICKS_JOIN
+        else -> READY_TICKS_FRESH
+    }
+
+    fun joinGateFromSystem(): Boolean =
+        try {
+            val get = Class.forName("android.os.SystemProperties").getMethod("get", String::class.java)
+            joinGateOn(get.invoke(null, JOIN_GATE_PROPERTY) as? String)
+        } catch (_: Throwable) {
+            true
+        }
 }

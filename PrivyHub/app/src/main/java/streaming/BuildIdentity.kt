@@ -31,6 +31,7 @@ object BuildIdentity {
         "debug.privyhub.inapp_gogc",
         "debug.privyhub.inapp_gomaxprocs",
         "debug.privyhub.input_queue",
+        "debug.privyhub.join_gate",   // B357: a join's ready gate at three clean ticks (0 = six, as a fresh start)
         "debug.privyhub.link_notice",
         "debug.privyhub.link_report",
         "debug.privyhub.loss_guard",
