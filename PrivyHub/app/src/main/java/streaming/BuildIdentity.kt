@@ -25,8 +25,10 @@ object BuildIdentity {
     val DEBUG_PROPERTIES = listOf(
         "debug.privyhub.ask_give_way",   // B379: every ask of a join lets the decoder give way (0 = queue DC's ask)
         "debug.privyhub.cheat_picker",
+        "debug.privyhub.device_health",   // B391: the health block, its watchdog and its beat (0 = none)
         "debug.privyhub.disc_change",
         "debug.privyhub.disc_safe",
+        "debug.privyhub.fall_back_after_ask",   // B388: no fall-back sooner than 1.0 s after a join's last ask (0 = queue DE's)
         "debug.privyhub.feed_priority",
         "debug.privyhub.frame_pace",
         "debug.privyhub.inapp_gogc",
@@ -38,7 +40,10 @@ object BuildIdentity {
         "debug.privyhub.link_report",
         "debug.privyhub.loss_guard",
         "debug.privyhub.mapping_picture",
+        "debug.privyhub.conn_fallback",   // B395: the Tailscale app as the own connection's fallback (0 = none)
         "debug.privyhub.decoder",   // B330: the software decoder at every start (debug only)
+        "debug.privyhub.movie_move",   // B394: a movie moves between devices like a game (0 = none)
+        "debug.privyhub.movie_report",   // B392: a movie's own record to the hub (0 = none)
         "debug.privyhub.n64_card_top",
         "debug.privyhub.hand_notice",   // B383: a close on a notice hands the notice to the menu's first frame (0 = none)
         "debug.privyhub.not_owner_notice",   // B384: a not_owner in a move reads as the notice (0 = queue DD's words)
@@ -57,6 +62,7 @@ object BuildIdentity {
         "debug.privyhub.press_timing",
         "debug.privyhub.ps2_patches",
         "debug.privyhub.quiet_read",   // B365: the stream reads the cast status at 250 ms of quiet (0 = the 1-s watch only)
+        "debug.privyhub.rebuild_not_yet",   // B388: a rebuilt decoder with no frame is "not yet" for 300 ms (0 = queue DE's)
         "debug.privyhub.recv_priority",
         "debug.privyhub.restart_guard",
         "debug.privyhub.send_on_event",

@@ -1,0 +1,135 @@
+package com.safeiot.privyhub.streaming
+
+import android.app.Activity
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Process
+import androidx.annotation.OptIn
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.TransferListener
+import androidx.media3.exoplayer.ExoPlayer
+import org.json.JSONObject
+
+/**
+ * B392 (queue DF): the player's side of [MovieReport]: one [Session] per movie (not live TV), its listeners on the
+ * player and on the movie's HTTP reads, and a sender on its own thread (every 30 s and at the end). Nothing is sent to a
+ * hub whose status does not say `diag.movie_report: 1` (read once, off the main thread, at the movie's start).
+ */
+@OptIn(UnstableApi::class)
+object MovieReportAndroid {
+    private val bg: Handler by lazy {
+        Handler(HandlerThread("PrivyHub-MovieReport", Process.THREAD_PRIORITY_BACKGROUND).also { it.start() }.looper)
+    }
+
+    fun propertyOn(): Boolean = MovieReport.on(try {
+        Class.forName("android.os.SystemProperties").getMethod("get", String::class.java)
+            .invoke(null, MovieReport.PROPERTY) as? String
+    } catch (_: Throwable) { null })
+
+    class Session(
+        private val activity: Activity,
+        url: String,
+        private val host: () -> String,
+        private val player: () -> ExoPlayer?,
+        private val retryByApp: () -> Boolean,
+    ) {
+        val movie = MovieReport.movieHash(url)
+        private val record = MovieReport.Record(System.currentTimeMillis(), connWord())
+        @Volatile private var hubOn: Boolean? = null
+        @Volatile private var ended = false
+        @Volatile private var positionMs = 0L
+        private var fallbackCursor = ConnFallback.chooser.changesSince(Int.MAX_VALUE).second
+        @Volatile var userRetry = false
+
+        private fun connWord(): String = try {
+            val c = OverlayRuntime.conn()
+            when {
+                ConnFallback.carrying() -> "tailscale_app"
+                c == "direct" || c == "relayed" -> "in_app_$c"
+                c.isNotEmpty() -> "in_app_no_peer"
+                OverlayInApp.enabledFor(activity) -> "in_app_not_running"
+                else -> "not_in_app"
+            }
+        } catch (_: Throwable) { "unknown" }
+
+        /** The reads' listener, set on the movie's HTTP data source factory. */
+        val transfers = object : TransferListener {
+            override fun onTransferInitializing(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {}
+            override fun onTransferStart(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {
+                if (isNetwork) record.readOpened(System.currentTimeMillis(), dataSpec.position, dataSpec.length)
+            }
+            override fun onBytesTransferred(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean, bytes: Int) {
+                if (isNetwork) record.readBytes(System.currentTimeMillis(), bytes.toLong())
+            }
+            override fun onTransferEnd(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {
+                if (isNetwork) record.readClosed(System.currentTimeMillis())
+            }
+        }
+
+        /** The player's listener (main thread): first picture, re-buffers, errors. */
+        val listener = object : Player.Listener {
+            override fun onRenderedFirstFrame() { record.firstPicture(System.currentTimeMillis()) }
+            override fun onPlaybackStateChanged(state: Int) {
+                val now = System.currentTimeMillis()
+                positionMs = player()?.currentPosition ?: positionMs
+                when (state) {
+                    Player.STATE_BUFFERING -> record.buffering(now, positionMs)
+                    Player.STATE_READY -> record.ready(now)
+                    Player.STATE_ENDED -> end()
+                }
+            }
+            override fun onPlayerError(error: PlaybackException) {
+                val http = (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode
+                val by = when { userRetry -> "user"; retryByApp() -> "app"; else -> "none" }
+                userRetry = false
+                record.error(System.currentTimeMillis(), MovieReport.causeOf(error.cause ?: error, http), error.errorCode,
+                    by, connWord(), player()?.currentPosition ?: positionMs)
+                bg.post { send(false) }      // an error's record at once: the last 30 s are on the hub if it dies
+            }
+        }
+
+        fun start() {
+            DeviceHealthAndroid.noteScreen("movie")
+            bg.post {
+                hubOn = DeviceHealth.hubSays(DeviceHealthAndroid.getJsonOrNull("http://${host()}:8765/status", activity), "movie_report")
+            }
+            bg.postDelayed(tick, 1_000L)
+        }
+
+        private val tick: Runnable = object : Runnable {
+            override fun run() {
+                if (ended) return
+                val now = System.currentTimeMillis()
+                ConnFallbackAndroid.noteRead(record.readStalled(now))      // B395: a stalled read is its trouble too
+                activity.runOnUiThread { positionMs = player()?.currentPosition ?: positionMs }
+                if (record.sendDue(now) && now - record.startedAtMs >= MovieReport.SEND_MS) send(false)
+                bg.postDelayed(this, 1_000L)
+            }
+        }
+
+        /** The movie's end (finished, stopped, or the player released): the last record. */
+        fun end() {
+            if (ended) return
+            ended = true
+            ConnFallbackAndroid.noteRead(false)
+            DeviceHealthAndroid.noteScreen("menu")
+            bg.post { send(true) }
+        }
+
+        private fun send(final: Boolean) {
+            if (hubOn != true) return
+            val (changes, cursor) = ConnFallback.chooser.changesSince(fallbackCursor)
+            fallbackCursor = cursor
+            val body = record.body(System.currentTimeMillis(), positionMs, final, DeviceHealthAndroid.block(),
+                ConnFallback.changesJson(changes))
+            body.put("movie", movie)
+            body.put("device_class", BuildIdentity.deviceClassOf(activity.packageManager) ?: JSONObject.NULL)
+            DeviceHealthAndroid.postOrFalse("http://${host()}:8765/diagnostics/movie-report", body, activity)
+        }
+    }
+}

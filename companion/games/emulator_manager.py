@@ -9358,6 +9358,114 @@ class EmulatorManager:
             ).replace("\\", "/")
             return payload
 
+    # B389 (queue DF, used only under PRIVYHUB_SWITCH_SAVE_ASIDE): a switch's kept save has its own place and its own
+    # discard. It never writes, replaces or deletes the recovery index (`privyhub_recovery_save.json`) or the files it
+    # names, of this game or any other (proof 6: a switch's kept save went through the one recovery index and its
+    # discard at the move's done removed the user's own recovery save). RetroArch: slot 0 captured as the recovery
+    # save does, copied to `<stem>.state.switch`. PS2 / GameCube: the scratch slot (9; never the recovery slot 8),
+    # copied to `<file>.switch`. Its own index `privyhub_switch_save.json`; nothing offers it at a start.
+    SWITCH_STATE_SUFFIX = ".switch"
+    SWITCH_INDEX_PATH = "data/games/retroarch/privyhub_switch_save.json"
+
+    def _switch_index_path(self) -> Path:
+        path = self._project_path(self.SWITCH_INDEX_PATH)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return path
+
+    def _switch_copy(self, source: Path) -> tuple[Path, dict[str, Any]]:
+        """The kept file beside its source (and its picture), verified by hash."""
+        destination = source.with_name(source.name + self.SWITCH_STATE_SUFFIX)
+        self._copy_state_file(source, destination)
+        source_png = Path(str(source) + ".png")
+        if source_png.is_file():
+            self._copy_state_file(source_png, Path(str(destination) + ".png"))
+        src = self._state_file_diagnostic(source)
+        dst = self._state_file_diagnostic(destination)
+        if int(dst.get("size_bytes", 0) or 0) <= 0 or dst.get("sha256") != src.get("sha256"):
+            raise EmulatorError("PrivyHub could not verify the switch's kept save")
+        return destination, dst
+
+    def save_switch_state(self) -> dict[str, Any]:
+        """B389: the switch's kept save, in its own place (see above); the recovery index and its files untouched."""
+        with self.lock:
+            self._refresh_process()
+            if self.process is None or self.process.poll() is not None:
+                raise EmulatorError("No PrivyHub game session is running")
+            if _party is not None and (self._launch_kind == _party.LAUNCH_KIND or self._party_stash is not None):
+                raise EmulatorError(_party.NO_STATES)
+            if self._launch_kind == "pcsx2":
+                if self.active_game is None or self._ps2 is None:
+                    raise EmulatorError("No PrivyHub game session is running")
+                try:
+                    self._ps2.ensure_pine_pause()
+                except _ps2.PS2Error as exc:
+                    raise EmulatorError(str(exc)) from exc
+                folder = self._project_path(_ps2.DATA_DIR) / "sstates"
+                folder.mkdir(parents=True, exist_ok=True)
+                before = _ps2.state_files(folder)
+                slot = _ps2.SCRATCH_SLOT
+                if self._ps2.state_message(_ps2.MSG_SAVE_STATE, slot) != _ps2.PINE_OK:
+                    raise EmulatorError("PCSX2 did not acknowledge the save state")
+                got = self._ps2.wait_state_file(folder, slot, before)
+                if got is None:
+                    raise EmulatorError("PrivyHub could not verify the switch's kept save")
+                source = got[0]
+            elif self._launch_kind == "dolphin":
+                if self.active_game is None or self._gc is None:
+                    raise EmulatorError("No PrivyHub game session is running")
+                try:
+                    self._gc.ensure_hotkey_pause()
+                except _gc.GCError as exc:
+                    raise EmulatorError(str(exc)) from exc
+                source, _ = self._dolphin_save_slot(_gc.SCRATCH_SLOT, "switch save", _gc.RECOVERY_BOUND_S)
+            else:
+                captured = self._capture_slot0_state(probe_action="save_state_switch_kept", probe_slot=0)
+                source = captured["source"]
+            destination, diag = self._switch_copy(Path(source))
+            identity = self._active_game_state_identity()
+            game = self.active_game if isinstance(self.active_game, dict) else {}
+            relative = str(destination.relative_to(self.project_root)).replace("\\", "/")
+            saved_at = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+            self._switch_index_path().write_text(json.dumps({
+                "schema": "privyhub_switch_save_v1",
+                "state_file": relative,
+                "saved_at": saved_at,
+                "game_id": game.get("id"),
+                "game_key": identity.get("game_key"),
+            }, indent=2) + "\n", encoding="utf-8")
+            return {"ok": True, "action": "save_switch_state", "state_file": relative, "saved_at": saved_at,
+                    "size_bytes": int(diag.get("size_bytes", 0) or 0)}
+
+    def discard_switch_state(self) -> dict[str, Any]:
+        """B389: the switch's own discard: its kept file (and picture) and its own index; nothing of the recovery's."""
+        with self.lock:
+            path = self._switch_index_path()
+            removed = False
+            try:
+                payload = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                payload = {}
+            relative = str(payload.get("state_file", "") if isinstance(payload, dict) else "").strip()
+            if relative.endswith(self.SWITCH_STATE_SUFFIX):     # only ever a kept file of its own
+                try:
+                    kept = self._project_path(relative)
+                except Exception:
+                    kept = None
+                if kept is not None:
+                    for candidate in (kept, Path(str(kept) + ".png")):
+                        try:
+                            candidate.unlink()
+                            removed = True
+                        except FileNotFoundError:
+                            pass
+                        except OSError as exc:
+                            raise EmulatorError(f"Unable to remove the switch's kept save: {exc}") from exc
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
+            return {"ok": True, "action": "discard_switch_state", "removed": removed}
+
     def discard_recovery_state(self) -> dict[str, Any]:
         with self.lock:
             detail = self.recovery_state_detail()

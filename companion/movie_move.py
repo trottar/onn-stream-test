@@ -1,0 +1,383 @@
+"""B394 (queue DF): a movie moves between devices like a game — Play on <name>, Move to <name>, Switch here.
+
+Only with `PRIVYHUB_MOVIE_MOVE=1`, read only with `PRIVYHUB_CAST=1` (the games plugin imports this module only when both
+are set; it uses the cast broker's devices — paired, their names, on their menu, "Let other devices start games here" —
+and its game owner, read only). **Absent = today byte for byte**: nothing imported, no action, no key, no row.
+
+- **The movie's own light call** (`movie-beat`, every [BEAT_S] while a movie plays, and at its start and its end): the
+  device tells the hub which movie (the 12-hex hash of its media path, and the catalog source to start it elsewhere,
+  held in memory only), its position, and whether it plays; the answer carries the "moved" notice back (the menu's
+  poll is off while a video plays, so a movie needs its own). A device's play with no beat for [PLAY_FRESH_S] is gone.
+- **Play on <name>** (`movie-move` kind=play, from a movie's page) and **Move to <name>** (kind=move, from the playing
+  movie): a request to the other device, picked up by its menu's poll (`movie_pickup`: the source and the position to
+  start at). The first device of a move stops at once with "Moved to <name>" (the answer says so) and its menu shows the
+  bar. **Switch here** (`movie-switch`, from this device's menu "Playing on <name>"): this device starts at once at the
+  holder's position (extrapolated from its last beat), and the holder is told "Moved to <name>" at its next beat.
+- **The place:** [start_position]: the position at the press (a move) or the last beat's moved on by the time since it
+  (a switch), less [LEAD_MS], so the second device starts within 1 s of it, a little before rather than after.
+- **The second device's start** (`movie-started` with its first picture, or failed): the move is done and it holds the
+  movie. Not picked up in [PICKUP_S], not started in [START_S], or failed: the first device is told at once
+  (`move_failed`, "RESUME" at its position: nothing lost, no 45-s wait).
+- **Refused at once, in words, before anything stops:** a device playing a game is not a target for a movie and says
+  why; a device whose polls do not say `mm=1` (an older build) is refused; a device not on its menu or with its setting
+  off, as for a game. A movie never takes a game's ownership (the broker's owner is read, never written) and a game never
+  a movie's.
+- **More than one movie** playing on the user's devices: `movies` in each menu poll's answer names each (by the name
+  its user gave the device), each with its own SWITCH HERE.
+- **Rows** (`movie_move` in the recovery log): classes, the names the users gave the devices, the movie's 12-hex hash,
+  positions and ms; never a source id, title, path or address.
+"""
+from __future__ import annotations
+
+import secrets
+import threading
+import time
+from dataclasses import dataclass, field
+from typing import Any, Callable, Mapping
+
+import cast as _cast
+
+FLAG_ENV = "PRIVYHUB_MOVIE_MOVE"
+MOVIE_V = 1
+BEAT_S = 2.0            # the playing device's light call; the "moved" notice of a Switch here waits at most this long
+PLAY_FRESH_S = 8.0      # a play with no beat this long is gone (four beats missed)
+PICKUP_S = 2.5          # the target's menu polls once a second: not picked up in this long, the move is given back
+START_S = 6.0           # its first picture inside this from the press (twice the 3.0-s budget), else given back
+LEAD_MS = 500           # the second device starts this much before the first's place
+NOTICE_S = 30.0
+ACTIONS = frozenset({"movie-beat", "movie-targets", "movie-move", "movie-switch", "movie-started"})
+
+REASON_WORDS = {
+    "not_open": "{name} — open PrivyHub on it",
+    "setting_off": "{name} — Let other devices start games here is off",
+    "needs_update": "{name} — its PrivyHub needs updating",
+    "playing_game": "{name} — playing a game",
+    "playing_movie": "{name} — playing a movie",
+}
+GAME_WORDS = "{name} is playing a game. A movie can't start there until the game ends."
+NEEDS_UPDATE_WORDS = "{name}'s PrivyHub needs updating before a movie can be moved there."
+HOLDER_NEEDS_UPDATE_WORDS = ("{name}'s PrivyHub needs updating before its movie can be switched here. "
+                             "Stop it there, or use Move to on {name}.")
+GIVE_BACK_WORDS = "{name} didn't start it. RESUME plays it here from where it was."
+
+
+def enabled(environ: Mapping[str, str]) -> bool:
+    return (environ.get(FLAG_ENV) or "").strip() == "1"
+
+
+def start_position(pos_ms: int, beat_age_s: float, playing: bool, lead_ms: int = LEAD_MS) -> int:
+    """Where the second device starts: the first's place (moved on by the time since its last beat while it plays),
+    less the lead; never below 0."""
+    moved_on = int(beat_age_s * 1000) if playing and beat_age_s > 0 else 0
+    return max(0, int(pos_ms) + moved_on - int(lead_ms))
+
+
+@dataclass
+class _Play:
+    name: str
+    cls: str
+    src: str             # the catalog source (memory only: to start the same movie elsewhere)
+    movie: str           # the 12-hex hash (the rows' name for it)
+    pos_ms: int
+    at: float
+    playing: bool
+
+
+@dataclass
+class _Req:
+    id: str
+    kind: str            # play | move | switch
+    from_id: str
+    from_name: str
+    from_cls: str
+    to_id: str
+    to_name: str
+    to_cls: str
+    src: str
+    movie: str
+    pos_ms: int
+    created: float
+    state: str = "pending"
+    picked_at: float | None = None
+    closed_at: float | None = None
+    told_first: bool = False
+    stages: dict[str, int] = field(default_factory=dict)
+
+
+class MovieMoves:
+    def __init__(self, broker: Any, log: Callable[..., None], clock: Callable[[], float] | None = None) -> None:
+        self.b = broker
+        self._log = log
+        self._clock = clock or getattr(broker, "_clock", time.monotonic)
+        self._lock = threading.RLock()
+        self.capable: set[str] = set()          # devices whose polls said mm=1
+        self.plays: dict[str, _Play] = {}
+        self.reqs: dict[str, _Req] = {}
+        self.notices: dict[str, dict[str, Any]] = {}
+
+    # ---- helpers ------------------------------------------------------------------------------------------------
+
+    def _row(self, step: str, req: _Req | None = None, **fields: Any) -> None:
+        row: dict[str, Any] = {"step": step}
+        if req is not None:
+            row.update(kind=req.kind, request=req.id, movie=req.movie, from_class=req.from_cls,
+                       from_name=req.from_name, to_class=req.to_cls, to_name=req.to_name, state=req.state)
+        row.update(fields)
+        try:
+            self._log("movie_move", **row)
+        except Exception:
+            pass
+
+    def _seen(self, cid: str) -> Any:
+        return self.b._seen.get(cid)
+
+    def _name(self, cid: str) -> str:
+        s = self._seen(cid)
+        return (s.name if s is not None else "") or "another device"
+
+    def _cls(self, cid: str) -> str:
+        s = self._seen(cid)
+        return s.cls if s is not None else "unknown"
+
+    def _fresh_plays(self) -> dict[str, _Play]:
+        now = self._clock()
+        for cid in [c for c, p in self.plays.items() if now - p.at > PLAY_FRESH_S]:
+            self.plays.pop(cid, None)
+        return self.plays
+
+    def _expire(self) -> None:
+        now = self._clock()
+        self._fresh_plays()
+        for req in list(self.reqs.values()):
+            if req.closed_at is not None:
+                if now - req.closed_at > NOTICE_S:
+                    del self.reqs[req.id]
+                continue
+            if req.kind != "switch" and req.state == "pending" and now - req.created > PICKUP_S:
+                self._give_back(req, "not_picked")
+            elif now - req.created > START_S:
+                self._give_back(req, "no_picture")
+
+    def _give_back(self, req: _Req, why: str) -> None:
+        req.state = "failed"
+        req.closed_at = self._clock()
+        words = GIVE_BACK_WORDS.format(name=req.to_name or "The other device")
+        if req.kind == "switch" and (self.notices.get(req.from_id) or {}).get("kind") == "moved":
+            self.notices.pop(req.from_id, None)   # the holder was never told: it plays on, nothing to give back
+        elif req.kind in ("move", "switch"):
+            self.notices[req.from_id] = {"kind": "move_failed", "text": words, "request": req.id, "resume": True,
+                                         "src": req.src, "movie": req.movie, "pos_ms": req.pos_ms,
+                                         "at": self._clock()}
+        elif req.kind == "play":
+            self.notices[req.from_id] = {"kind": "play_failed", "text": words.split(" RESUME")[0] + ".",
+                                         "request": req.id, "at": self._clock()}
+        self._row("movie_given_back", req, why=why, ms=int((self._clock() - req.created) * 1000))
+
+    def _reason(self, cid: str) -> str | None:
+        now = self._clock()
+        seen = self._seen(cid)
+        if self.b.owner is not None and self.b.owner.client_id == cid:
+            return "playing_game"
+        if cid in self._fresh_plays():
+            return "playing_movie"
+        if seen is None or not (seen.menu and now - seen.at <= _cast.MENU_FRESH_S):
+            return "not_open"
+        if not seen.takes:
+            return "setting_off"
+        if cid not in self.capable:
+            return "needs_update"
+        return None
+
+    def _open_to(self, cid: str) -> _Req | None:
+        return next((r for r in self.reqs.values() if r.to_id == cid and r.closed_at is None), None)
+
+    def _open_from(self, cid: str) -> _Req | None:
+        return next((r for r in self.reqs.values() if r.from_id == cid and r.closed_at is None), None)
+
+    # ---- the status and the menu's poll ---------------------------------------------------------------------------
+
+    @staticmethod
+    def status_field() -> dict[str, Any]:
+        return {"v": MOVIE_V, "beat_s": BEAT_S}
+
+    def note_poll(self, caller: Any, query: Mapping[str, list[str]]) -> None:
+        if not caller.paired:
+            return
+        mm = ((query.get("mm") or [""])[0] or "").strip()
+        with self._lock:
+            if mm == "1":
+                self.capable.add(caller.client_id)
+            else:
+                self.capable.discard(caller.client_id)
+
+    def poll_extra(self, caller: Any, reply: dict[str, Any]) -> dict[str, Any]:
+        """The menu's poll answer gains `movies` (each other device's movie: its name and SWITCH HERE), the pickup of a
+        movie sent here, and a notice of a movie that went back. Only for a device whose poll said mm=1."""
+        if not isinstance(reply, dict) or not caller.paired or caller.client_id not in self.capable:
+            return reply
+        with self._lock:
+            self._expire()
+            cid = caller.client_id
+            movies = []
+            for pid, p in sorted(self._fresh_plays().items(), key=lambda kv: kv[1].name.lower()):
+                if pid == cid:
+                    continue
+                movies.append({"name": p.name or "another device", "class": p.cls, "movie": p.movie,
+                               "playing": p.playing, "switch_here": pid in self.capable,
+                               "text": f"Playing on {p.name or 'another device'}"})
+            if movies:
+                reply["movies"] = movies
+            req = self._open_to(cid)
+            if req is not None and req.kind != "switch":
+                if req.state == "pending":
+                    req.state = "picked"
+                    req.picked_at = self._clock()
+                    req.stages["picked_ms"] = round((req.picked_at - req.created) * 1000)
+                    self._row("movie_picked", req, ms=req.stages["picked_ms"])
+                reply["movie_pickup"] = {"request": req.id, "kind": req.kind, "src": req.src, "movie": req.movie,
+                                         "pos_ms": req.pos_ms, "from_name": req.from_name,
+                                         "text": (f"Moved from {req.from_name}" if req.kind == "move"
+                                                  else f"Sent from {req.from_name}")}
+            note = self.notices.get(cid)
+            if note is not None and self._clock() - note["at"] <= NOTICE_S:
+                reply["movie_notice"] = {k: v for k, v in note.items() if k != "at"}
+        return reply
+
+    # ---- the actions ----------------------------------------------------------------------------------------------
+
+    def handle(self, caller: Any, action: str, query: Mapping[str, list[str]]) -> dict[str, Any]:
+        q = lambda k: ((query.get(k) or [""])[0] or "").strip()   # noqa: E731
+        if not caller.paired:
+            return {"ok": False, "plugin": "games", "refused": "unpaired", "text": "Pair this device with the hub first."}
+        with self._lock:
+            self._expire()
+            if action == "movie-beat":
+                return self.beat(caller, q("src"), q("movie"), q("pos"), q("state"))
+            if action == "movie-targets":
+                return self.targets(caller)
+            if action == "movie-move":
+                return self.move(caller, q("target"), q("kind") or "move", q("src"), q("movie"), q("pos"))
+            if action == "movie-switch":
+                return self.switch(caller)
+            if action == "movie-started":
+                return self.started(caller, q("request"), q("answer") or "started")
+        raise ValueError(f"Unknown movie action: {action}")
+
+    def beat(self, caller: Any, src: str, movie: str, pos: str, state: str) -> dict[str, Any]:
+        cid = caller.client_id
+        out: dict[str, Any] = {"ok": True, "plugin": "games", "movie": {"v": MOVIE_V, "beat_s": BEAT_S}}
+        # a "moved" notice for this device (a Switch here pulled its movie away): said once, the play dropped
+        note = self.notices.get(cid)
+        if note is not None and note.get("kind") == "moved" and self._clock() - note["at"] <= NOTICE_S:
+            out["notice"] = {k: v for k, v in note.items() if k != "at"}
+            self.notices.pop(cid, None)
+            self.plays.pop(cid, None)
+            return out
+        if state == "ended" or not src:
+            self.plays.pop(cid, None)
+            return out
+        try:
+            pos_ms = max(0, int(pos))
+        except ValueError:
+            pos_ms = 0
+        self.plays[cid] = _Play(self._name(cid) if caller.name == "" else caller.name, self._cls(cid), src[:200],
+                                movie if len(movie) == 12 else "unknown", pos_ms, self._clock(), state != "paused")
+        return out
+
+    def targets(self, caller: Any) -> dict[str, Any]:
+        can: list[dict[str, Any]] = []
+        cannot: list[dict[str, Any]] = []
+        for cid, seen in self.b._seen.items():
+            if cid == caller.client_id:
+                continue
+            name = seen.name or "a paired device"
+            reason = self._reason(cid)
+            if reason is None:
+                can.append({"id": cid, "name": name, "class": seen.cls})
+            else:
+                cannot.append({"id": cid, "name": name, "class": seen.cls, "reason": reason,
+                               "text": REASON_WORDS[reason].format(name=name)})
+        can.sort(key=lambda d: d["name"].lower())
+        cannot.sort(key=lambda d: d["name"].lower())
+        return {"ok": True, "plugin": "games", "targets": can, "unable": cannot, "movie": MOVIE_V}
+
+    def _refuse(self, reason: str, text: str, **fields: Any) -> dict[str, Any]:
+        self._row("movie_refused", None, reason=reason, **fields)
+        return {"ok": False, "plugin": "games", "refused": reason, "text": text}
+
+    def move(self, caller: Any, target: str, kind: str, src: str, movie: str, pos: str) -> dict[str, Any]:
+        t0 = self._clock()
+        cid = caller.client_id
+        kind = "play" if kind == "play" else "move"
+        base = {"from_class": self._cls(cid), "from_name": caller.name, "to_class": self._cls(target),
+                "to_name": self._name(target), "kind": kind}
+        if not target or target == cid or self._seen(target) is None:
+            return self._refuse("no_target", "That device isn't available.", **base)
+        if not src:
+            return self._refuse("no_movie", "There's no movie to send.", **base)
+        reason = self._reason(target)
+        name = self._name(target)
+        if reason == "playing_game":
+            return self._refuse(reason, GAME_WORDS.format(name=name), **base)
+        if reason == "needs_update":
+            return self._refuse(reason, NEEDS_UPDATE_WORDS.format(name=name), **base)
+        if reason is not None:
+            return self._refuse(reason, REASON_WORDS[reason].format(name=name), **base)
+        if self._open_to(target) is not None or self._open_from(cid) is not None:
+            return self._refuse("busy", "A movie is already on its way. Try again in a moment.", **base)
+        try:
+            pos_ms = max(0, int(pos or 0))
+        except ValueError:
+            pos_ms = 0
+        req = _Req(secrets.token_hex(6), kind, cid, caller.name, self._cls(cid), target, name, self._cls(target),
+                   src[:200], movie if len(movie) == 12 else "unknown",
+                   start_position(pos_ms, 0.0, False) if kind == "move" else pos_ms, t0)
+        self.reqs[req.id] = req
+        if kind == "move":
+            self.plays.pop(cid, None)         # the first device stops now ("Moved to <name>"); its place kept here
+            req.told_first = True
+        self._row("movie_started", req, pos_ms=req.pos_ms, told_ms=int((self._clock() - t0) * 1000))
+        text = f"Moved to {name}" if kind == "move" else f"Starting on {name}…"
+        return {"ok": True, "plugin": "games", "movie_move": req.id, "kind": kind, "state": req.state,
+                "text": text, "stop_here": kind == "move", "pos_ms": pos_ms, "bound_s": START_S}
+
+    def switch(self, caller: Any) -> dict[str, Any]:
+        """Switch here: the newest other device's movie comes to the caller now."""
+        t0 = self._clock()
+        cid = caller.client_id
+        plays = {k: v for k, v in self._fresh_plays().items() if k != cid}
+        if not plays:
+            return self._refuse("no_movie", "There's no movie playing on another device.", to_name=caller.name)
+        if self.b.owner is not None and self.b.owner.client_id == cid:
+            return self._refuse("playing_game", "This device is playing a game. End it first.", to_name=caller.name)
+        if self._open_to(cid) is not None:
+            return self._refuse("busy", "A movie is already on its way here.", to_name=caller.name)
+        holder_id, p = max(plays.items(), key=lambda kv: kv[1].at)
+        if holder_id not in self.capable:
+            return self._refuse("holder_needs_update", HOLDER_NEEDS_UPDATE_WORDS.format(name=p.name),
+                                from_name=p.name, to_name=caller.name)
+        pos = start_position(p.pos_ms, self._clock() - p.at, p.playing)
+        req = _Req(secrets.token_hex(6), "switch", holder_id, p.name, p.cls, cid, caller.name, self._cls(cid),
+                   p.src, p.movie, pos, t0, state="picked", picked_at=t0)
+        self.reqs[req.id] = req
+        self.notices[holder_id] = {"kind": "moved", "text": f"Moved to {caller.name or 'another device'}",
+                                   "request": req.id, "at": self._clock()}
+        self._row("movie_started", req, pos_ms=pos, beat_age_ms=int((self._clock() - p.at) * 1000))
+        return {"ok": True, "plugin": "games", "movie_move": req.id, "kind": "switch", "src": p.src,
+                "movie": p.movie, "pos_ms": pos, "from_name": p.name, "text": f"Switching here from {p.name}…",
+                "bound_s": START_S}
+
+    def started(self, caller: Any, request: str, answer: str) -> dict[str, Any]:
+        req = self.reqs.get(request)
+        if req is None or req.to_id != caller.client_id:
+            return {"ok": False, "plugin": "games", "refused": "unknown_request"}
+        if req.closed_at is not None:
+            return {"ok": True, "plugin": "games", "state": req.state}
+        if answer != "started":
+            self._give_back(req, "failed")
+            return {"ok": True, "plugin": "games", "state": req.state}
+        req.state = "done"
+        req.closed_at = self._clock()
+        req.stages["picture_ms"] = round((req.closed_at - req.created) * 1000)
+        self._row("movie_done", req, **req.stages)
+        return {"ok": True, "plugin": "games", "state": "done"}

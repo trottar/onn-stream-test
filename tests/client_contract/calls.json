@@ -533,13 +533,14 @@
     "class",
     "menu",
     "takes",
-    "sw"
+    "sw",
+    "mm"
    ],
    "source": "literal",
    "files": [
     "Cast.kt"
    ],
-   "note": "B333: only with the hub's PRIVYHUB_CAST=1 (the app calls it only when the status carries cast)"
+   "note": "B333: only with the hub's PRIVYHUB_CAST=1 (the app calls it only when the status carries cast); B394: mm on cast-poll only with cast.movie"
   },
   {
    "path": "/plugins/games/cast-targets",
@@ -625,6 +626,82 @@
     "Cast.kt"
    ],
    "note": "B333: only with the hub's PRIVYHUB_CAST=1 (the app calls it only when the status carries cast)"
+  },
+  {
+   "path": "/plugins/games/movie-beat",
+   "method": "POST",
+   "params": [
+    "src",
+    "movie",
+    "pos",
+    "state"
+   ],
+   "source": "literal",
+   "files": [
+    "MovieMove.kt"
+   ],
+   "note": "B394 (queue DF): only with the hub's PRIVYHUB_MOVIE_MOVE=1 under PRIVYHUB_CAST=1 (the app calls it only when the status carries cast.movie)"
+  },
+  {
+   "path": "/plugins/games/movie-move",
+   "method": "POST",
+   "params": [
+    "target",
+    "kind",
+    "src",
+    "movie",
+    "pos"
+   ],
+   "source": "literal",
+   "files": [
+    "MovieMove.kt"
+   ],
+   "note": "B394 (queue DF): only with the hub's PRIVYHUB_MOVIE_MOVE=1 under PRIVYHUB_CAST=1 (the app calls it only when the status carries cast.movie)",
+   "side_effect": true
+  },
+  {
+   "path": "/plugins/games/movie-started",
+   "method": "POST",
+   "params": [
+    "request",
+    "answer"
+   ],
+   "source": "literal",
+   "files": [
+    "MovieMove.kt"
+   ],
+   "note": "B394 (queue DF): only with the hub's PRIVYHUB_MOVIE_MOVE=1 under PRIVYHUB_CAST=1 (the app calls it only when the status carries cast.movie)"
+  },
+  {
+   "path": "/plugins/games/movie-switch",
+   "method": "POST",
+   "params": [],
+   "source": "literal",
+   "files": [
+    "MovieMove.kt"
+   ],
+   "note": "B394 (queue DF): only with the hub's PRIVYHUB_MOVIE_MOVE=1 under PRIVYHUB_CAST=1 (the app calls it only when the status carries cast.movie)",
+   "side_effect": true
+  },
+  {
+   "path": "/plugins/games/movie-targets",
+   "method": "POST",
+   "params": [],
+   "source": "literal",
+   "files": [
+    "MovieMove.kt"
+   ],
+   "note": "B394 (queue DF): only with the hub's PRIVYHUB_MOVIE_MOVE=1 under PRIVYHUB_CAST=1 (the app calls it only when the status carries cast.movie)"
+  },
+  {
+   "path": "/status",
+   "method": "GET",
+   "params": [],
+   "source": "literal",
+   "files": [
+    "ConnFallbackAndroid.kt"
+   ],
+   "note": "B395 (queue DF): the Tailscale app's probe, one status read by the system's network (debug.privyhub.conn_fallback=0: never)"
   }
  ]
 }

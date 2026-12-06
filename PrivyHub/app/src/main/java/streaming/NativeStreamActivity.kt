@@ -882,7 +882,9 @@ open class NativeStreamActivity :
     private val castWarmTickMs: Long by lazy { Cast.warmTickFromSystem() }
     private val castFallBackOn: Boolean by lazy { Cast.warmFallBackFromSystem() }
     /** B373 / B374 (queue DC): the join's stall ask and its bounds, cancelled for good at the resume. */
-    private val castJoinWatch: Cast.JoinWatch by lazy { Cast.JoinWatch(Cast.stallAskFromSystem()) }
+    private val castJoinWatch: Cast.JoinWatch by lazy {
+        Cast.JoinWatch(Cast.stallAskFromSystem(), Cast.rebuildNotYetFromSystem(), Cast.fallBackAfterAskFromSystem())   // B388
+    }
     /** B379 (queue DD): every ask lets the decoder give way (`debug.privyhub.ask_give_way=0`: queue DC's ask). */
     private val castAskGiveWay: Boolean by lazy { Cast.askGiveWayFromSystem() }
     /** B380 (queue DD): the join's look every 100 ms on its own tick (`debug.privyhub.join_look_ms=250`: the gate's). */
@@ -929,8 +931,12 @@ open class NativeStreamActivity :
         val since = (System.nanoTime() - castStartAnsweredNs) / 1_000_000L
         val age = decoder?.lastOutputAgeMs() ?: -1L
         // B373 / B374: one look; a resumed join (the ready answered) or a ready in flight: nothing, for good
-        val look = castJoinWatch.look(System.nanoTime() / 1_000_000L, castStartWarm, castFellBack, gameplayReleased,
-            releaseRequestInFlight, since, age, castFirstFrameMarked)
+        val nowMs = System.nanoTime() / 1_000_000L
+        // B388: a decoder rebuilt by a give-way (or waiting to be) with no frame yet is "not yet" for its first 300 ms
+        val notYet = Cast.rebuildNotYetMs(nowMs, if (replacedDecoder != null) giveWayWaitingSinceMs else -1L, giveWayBuiltAtMs,
+            if (giveWayBuiltAtMs >= 0L) decoder?.renderedFrameCount() ?: 0L else 0L)
+        val look = castJoinWatch.look(nowMs, castStartWarm, castFellBack, gameplayReleased,
+            releaseRequestInFlight, since, age, castFirstFrameMarked, notYet)
         if (look == Cast.JoinLook.ASK_KEYFRAME) { castStallAsk(since, age); return }
         if (!castFallBackOn) return
         when (look) {
@@ -3139,6 +3145,8 @@ open class NativeStreamActivity :
                 root.put("overlay_path_ping_fails", OverlayRuntime.statusNumber("path_ping_fails"))
             }
         }
+        // B391 (queue DF): the device's health block (debug.privyhub.device_health=0, or not installed: no key)
+        DeviceHealthAndroid.blockForReport()?.let { root.put("device_health", it) }
         // B292: the last in-app start's failure code, in the next report (null = none, or the property absent)
         if (overlayChoice != null) OverlayRuntime.takeLastFailure()?.let { root.put("overlay_fail", it) }
 
@@ -5438,8 +5446,9 @@ open class NativeStreamActivity :
 
     /** B385 (queue DE): `debug.privyhub.one_rebuild=0` = each parameter set after an ask may rebuild at once. */
     private val oneRebuild: Boolean by lazy { Cast.oneRebuildFromSystem() }
-    private var replacedDecoder: AvcLowLatencyDecoder? = null   // B385: given way, its release not yet seen; heldDecoderLock
-    private var giveWayBuiltAtMs = -1L                          // B385: the current decoder built by a give-way; same lock
+    @Volatile private var replacedDecoder: AvcLowLatencyDecoder? = null   // B385: given way, its release not yet seen; heldDecoderLock (B388 reads it on the main thread)
+    @Volatile private var giveWayWaitingSinceMs = -1L   // B388: when the give-way now waiting for its release began
+    @Volatile private var giveWayBuiltAtMs = -1L                          // B385: the current decoder built by a give-way; same lock (B388: read too)
     private var rebuildsWaited = 0L                             // B385: parameter sets that waited; same lock
 
     /** B32: the receiver's parameter sets, with the hold: a decoder only on a live surface. */
@@ -5480,6 +5489,7 @@ open class NativeStreamActivity :
                     synchronized(resumeWatch) { resumeWatch.rebase(0L) }
                     if (!d.released) {
                         replacedDecoder = d
+                        giveWayWaitingSinceMs = nowMs   // B388
                         Log.w(OverlayRuntime.TAG, "decoder rebuild waits for the release " +
                             "codecs_alive=${StreamTeardown.liveCodecs()}")
                         awayKeyframe.onParameterSets(sps, pps)

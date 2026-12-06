@@ -1783,10 +1783,16 @@ class NativeStreamManager:
             raise NativeStreamError(refusal)   # G4-W2: fails closed before anything is spawned
 
         fast = self._take_party_switch(process_id)   # B153: False unless a party's planned switch armed it
+        _parts = getattr(self, "start_parts", None)   # B393: a dict only under PRIVYHUB_ROWS_MORE (else None: nothing)
+        _t_stop = time.monotonic()
+        if _parts is not None:
+            _parts["old_stream"] = self._process is not None and self._process.poll() is None
         if fast:
             self._stop_locked(fast=True)
         else:
             self._stop_locked()
+        if _parts is not None:
+            _parts["stop_ms"] = int((time.monotonic() - _t_stop) * 1000)
         self._party_banner_on = self._take_party_banner(process_id)   # B144: False unless a practice's switch armed it
 
         capture_target = self._select_capture_target(
@@ -1878,6 +1884,7 @@ class NativeStreamManager:
             )
             self._log_handle.flush()
 
+            _t_spawn = time.monotonic()
             self._process = subprocess.Popen(
                 linux_command,
                 cwd=str(self.project_root),
@@ -1885,6 +1892,9 @@ class NativeStreamManager:
                 stdout=self._log_handle,
                 stderr=subprocess.STDOUT,
             )
+            if _parts is not None:
+                _parts["spawn_ms"] = int((time.monotonic() - _t_spawn) * 1000)
+                _parts["prepare_ms"] = int((_t_spawn - _t_stop) * 1000) - _parts.get("stop_ms", 0)
         except Exception as exc:
             self._stop_locked()
             raise NativeStreamError(
@@ -1894,6 +1904,7 @@ class NativeStreamManager:
         self._client_port = port
 
         deadline = time.monotonic() + 0.75
+        _t_check = time.monotonic()
 
         if fast:   # B153: a planned switch's new sound starts now, inside the encoder's check (it never raises)
             self._start_session_io_locked(ffmpeg, client_ip, process_id)
@@ -1923,8 +1934,13 @@ class NativeStreamManager:
 
             time.sleep(0.05)
 
+        if _parts is not None:
+            _parts["check_ms"] = int((time.monotonic() - _t_check) * 1000)
+        _t_io = time.monotonic()
         if not fast:
             self._start_session_io_locked(ffmpeg, client_ip, process_id)
+        if _parts is not None:
+            _parts["session_io_ms"] = int((time.monotonic() - _t_io) * 1000)
 
         payload = self.status()
         payload["bootstrap"] = "in_band_h264_parameter_sets"

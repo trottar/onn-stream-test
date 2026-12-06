@@ -677,17 +677,37 @@ object Cast {
      *   [STALL_ASK_BOUND_MS]; the fresh start of a fallen-back join keeps its own 6-s give-back. A join with no first
      *   frame at all keeps B370's fall-back. Without [stallAsk]: B370's [noPicture], unchanged.
      */
-    class JoinWatch(val stallAsk: Boolean) {
+    class JoinWatch(val stallAsk: Boolean, val rebuildNotYet: Boolean = false, val fallBackAfterAsk: Boolean = false) {
         var resumed = false; private set
         var asks = 0; private set
         private var askAtMs = -1L
+        /** B388: the join's last ask, never cleared by a frame (the fall-back is held [STALL_ASK_BOUND_MS] past it). */
+        private var lastAskAtMs = -1L
 
         /** The ready sent and answered `released`: no bound of this join fires from here. */
         fun onResumed() { resumed = true; askAtMs = -1L }
 
+        /**
+         * [rebuildNotYetMs] (B388): how long ago the current decoder was built by a give-way (or 0 while the give-way's
+         * rebuild is still waiting), and only while it has shown no frame; -1 = not a rebuilt decoder, or it has shown
+         * one. With [rebuildNotYet], such a decoder is "not yet" (no ask, no fall-back judged) until its first frame or
+         * [REBUILD_SPACING_MS]. With [fallBackAfterAsk], no fall-back sooner than [STALL_ASK_BOUND_MS] after the last ask.
+         */
         fun look(nowMs: Long, warm: Boolean, fellBack: Boolean, released: Boolean, readyInFlight: Boolean,
-                 sinceAnswerMs: Long, outputAgeMs: Long, hadFirstFrame: Boolean): JoinLook {
+                 sinceAnswerMs: Long, outputAgeMs: Long, hadFirstFrame: Boolean, rebuildNotYetMs: Long = -1L): JoinLook {
+            val out = lookRaw(nowMs, warm, fellBack, released, readyInFlight, sinceAnswerMs, outputAgeMs, hadFirstFrame,
+                rebuildNotYetMs)
+            if (out == JoinLook.ASK_KEYFRAME) lastAskAtMs = nowMs
+            if (fallBackAfterAsk && (out == JoinLook.FRESH_START || out == JoinLook.GIVE_BACK) &&
+                lastAskAtMs >= 0L && nowMs - lastAskAtMs < STALL_ASK_BOUND_MS) return JoinLook.WAIT
+            return out
+        }
+
+        private fun lookRaw(nowMs: Long, warm: Boolean, fellBack: Boolean, released: Boolean, readyInFlight: Boolean,
+                            sinceAnswerMs: Long, outputAgeMs: Long, hadFirstFrame: Boolean,
+                            rebuildNotYetMs: Long): JoinLook {
             if (resumed || released || readyInFlight || sinceAnswerMs < 0L) return JoinLook.WAIT
+            if (rebuildNotYet && rebuildNotYetMs in 0L until REBUILD_SPACING_MS) return JoinLook.WAIT   // B388
             if (stallAsk && (warm || fellBack) && hadFirstFrame) {
                 // no output since the decoder gave way (-1) counts as quiet once there was a first frame
                 val quiet = outputAgeMs < 0L || outputAgeMs >= STALL_QUIET_MS
@@ -858,6 +878,31 @@ object Cast {
         if (sinceGiveWayBuildMs in 0 until REBUILD_SPACING_MS && renderedSinceBuild == 0L) return Rebuild.WAIT_OUTPUT
         return Rebuild.GO
     }
+
+    // ---- B388 (queue DF): proof 6's two fix-ups of a warm join's asks -----------------------------------------------
+
+    /** `debug.privyhub.rebuild_not_yet=0` = queue DE's look: a rebuilt decoder with no frame yet reads as quiet at once
+     *  (proof 6: the join's second ask spent 0.34-0.75 s after the first, inside the rebuild's own 300 ms). */
+    const val REBUILD_NOT_YET_PROPERTY = "debug.privyhub.rebuild_not_yet"
+
+    fun rebuildNotYetFromSystem(): Boolean = propertyOn(systemProperty(REBUILD_NOT_YET_PROPERTY))
+
+    /** `debug.privyhub.fall_back_after_ask=0` = queue DE's: the 2.5-s fall-back may run at once after a frame followed
+     *  the join's last ask (proof 6: 0.47 s and 0.99 s after the second ask). */
+    const val FALL_BACK_AFTER_ASK_PROPERTY = "debug.privyhub.fall_back_after_ask"
+
+    fun fallBackAfterAskFromSystem(): Boolean = propertyOn(systemProperty(FALL_BACK_AFTER_ASK_PROPERTY))
+
+    /** B388: the rebuilt decoder's "not yet" age for [JoinWatch.look]: the ms since a give-way began while it still
+     *  waits to rebuild ([giveWayWaitingSinceMs], -1 = not waiting), else the ms since a give-way build while that
+     *  decoder has shown nothing, else -1. Counted from the give-way, so a release that never comes holds nothing
+     *  past [REBUILD_SPACING_MS]. */
+    fun rebuildNotYetMs(nowMs: Long, giveWayWaitingSinceMs: Long, giveWayBuiltAtMs: Long, renderedSinceBuild: Long): Long =
+        when {
+            giveWayWaitingSinceMs >= 0L -> (nowMs - giveWayWaitingSinceMs).coerceAtLeast(0L)
+            giveWayBuiltAtMs >= 0L && renderedSinceBuild == 0L -> (nowMs - giveWayBuiltAtMs).coerceAtLeast(0L)
+            else -> -1L
+        }
 
     // ---- B380 (queue DD): the join's look every 100 ms --------------------------------------------------------------
 

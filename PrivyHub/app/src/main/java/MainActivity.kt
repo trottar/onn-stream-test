@@ -421,6 +421,13 @@ class MainActivity : AppCompatActivity() {
             R.layout.activity_main
         )
 
+        // B391 (queue DF): the device's health, its watchdog and its beat (debug.privyhub.device_health=0: none)
+        com.safeiot.privyhub.streaming.DeviceHealthAndroid.install(application) { getCompanionHost() }
+        // B395 (queue DF): the Tailscale app as the own connection's fallback (debug.privyhub.conn_fallback=0: none)
+        com.safeiot.privyhub.streaming.ConnFallbackAndroid.install(this,
+            { PrivyHubIdentity.effectiveHost(this, getStoredCompanionHost()) },
+            { player == null || movieSession == null || vodRetry?.retrying() == true })
+
         tvRepository =
             TvRepository(
                 this
@@ -677,6 +684,8 @@ class MainActivity : AppCompatActivity() {
 
             if (gameSessionActive) {
                 showGameEndDialog()
+            } else if (movieMoveOffered && movieMoveBeating) {
+                movieMoveStopOrMove()   // B394: Stop / Move to <name> / Cancel (nowhere to move: today's stop)
             } else {
                 stopPlaybackAndRemoteSource()
             }
@@ -996,6 +1005,11 @@ class MainActivity : AppCompatActivity() {
             getStoredCompanionHost()
         )
         // B288: loopback only while the in-app overlay path is active (the property absent = today: never)
+        // B395: the Tailscale app's way while the fallback carries (debug.privyhub.conn_fallback=0: never)
+        if (overlayInApp && com.safeiot.privyhub.streaming.ConnFallback.carrying()) {
+            return com.safeiot.privyhub.streaming.ConnFallback.hostFor(
+                com.safeiot.privyhub.streaming.OverlayRuntime.hostFor(host, true))
+        }
         return if (overlayInApp) com.safeiot.privyhub.streaming.OverlayRuntime.hostFor(host, true) else host
     }
 
@@ -1345,7 +1359,10 @@ class MainActivity : AppCompatActivity() {
 
         // B333: shown only when the hub has casts; stored on this device (default: on for a TV, off for a handheld)
         val castCheckBox =
-            if (castOffered) CheckBox(this).apply { text = Cast.SETTING_LABEL; isChecked = castTakes() } else null
+            if (castOffered) CheckBox(this).apply {
+                text = com.safeiot.privyhub.streaming.MovieMove.settingWords(movieMoveOffered, Cast.SETTING_LABEL)   // B394
+                isChecked = castTakes()
+            } else null
         castCheckBox?.let {
             container.addView(
                 it,
@@ -2744,6 +2761,12 @@ class MainActivity : AppCompatActivity() {
                 showTvChannelActions(
                     node
                 )
+
+                true
+
+            } else if (node.nodeType == "source" && movieMoveOffered) {
+
+                movieMovePlayOn(node)   // B394: Play on <name>
 
                 true
 
@@ -16737,6 +16760,12 @@ private fun requestGameStateAction(
 
         val httpDataSourceFactory =
             DefaultHttpDataSource.Factory()
+        // B392 (queue DF): a movie's own record (not live TV; debug.privyhub.movie_report=0: none)
+        movieSession =
+            if (!isLive && com.safeiot.privyhub.streaming.MovieReportAndroid.propertyOn()) {
+                com.safeiot.privyhub.streaming.MovieReportAndroid.Session(this, url, { getCompanionHost() },
+                    { player }, { vodRetry != null }).also { httpDataSourceFactory.setTransferListener(it.transfers) }
+            } else null
 
         if (
             !playback.userAgent.isNullOrBlank()
@@ -16764,6 +16793,7 @@ private fun requestGameStateAction(
             DefaultMediaSourceFactory(
                 this
             ).setDataSourceFactory(
+                followFallback(
                 if (PrivyHubIdentity.isEnabled(this)) {
                     hubMediaDataSourceFactory(
                         this,
@@ -16773,6 +16803,7 @@ private fun requestGameStateAction(
                 } else {
                     httpDataSourceFactory
                 }
+                )
             )
 
 
@@ -16802,6 +16833,8 @@ private fun requestGameStateAction(
 
                     exoPlayer.volume =
                         1.0f
+                    movieSession?.let { exoPlayer.addListener(it.listener); it.start() }   // B392
+                    if (!isLive) movieMoveAttach(exoPlayer, url, sourceId)   // B394 (not offered: nothing)
 
 
                     exoPlayer.addListener(
@@ -17062,6 +17095,27 @@ private fun requestGameStateAction(
     }
 
 
+    /** B392 (queue DF): the playing movie's own record (null = none: live TV, or the property 0). */
+    private var movieSession: com.safeiot.privyhub.streaming.MovieReportAndroid.Session? = null
+
+    /**
+     * B395 (queue DF): a movie's reads open on the host the app dials now (its own connection's loopback, or the Tailscale
+     * app's way while the fallback carries), so the player's own retry after a stalled read goes the way that answers. A
+     * read that is open is never moved. Off (the property 0, or the own connection not in use): the factory as given.
+     */
+    private fun followFallback(upstream: androidx.media3.datasource.DataSource.Factory):
+        androidx.media3.datasource.DataSource.Factory {
+        if (!overlayInApp || !com.safeiot.privyhub.streaming.ConnFallbackAndroid.propertyOn()) return upstream
+        val own = com.safeiot.privyhub.streaming.OverlayInApp.LOOPBACK
+        return androidx.media3.datasource.ResolvingDataSource.Factory(upstream) { spec ->
+            val now = getCompanionHost()
+            val from = if (spec.uri.host == own) own else (com.safeiot.privyhub.streaming.ConnFallback.fallbackHost ?: "")
+            val to = com.safeiot.privyhub.streaming.ConnFallback.rewriteHost(spec.uri.toString(), from, now)
+            com.safeiot.privyhub.streaming.ConnFallbackAndroid.noteCall(true)
+            if (to == spec.uri.toString()) spec else spec.withUri(android.net.Uri.parse(to))
+        }
+    }
+
     private fun releasePlayer(
         preserveFullscreen: Boolean = false
     ) {
@@ -17069,6 +17123,10 @@ private fun requestGameStateAction(
         // B35: a pending retry dropped (null = today)
         vodRetry?.cancel()
         vodRetry = null
+        // B392: the movie's last record (null = today)
+        movieSession?.end()
+        movieSession = null
+        movieMoveEndBeat()   // B394 (not beating: nothing)
 
         saveCurrentProgress()
 
@@ -17171,6 +17229,333 @@ private fun requestGameStateAction(
     }
 
 
+    // ---- B394 (queue DF): a movie's Play on / Move to / Switch here, as a game's (debug.privyhub.movie_move=0: none;
+    // a hub whose status lacks `cast.movie`: none — no mm=1, no beat, no bar, the stop button and long-press as today)
+
+    private val movieMovePropertyOn: Boolean by lazy { com.safeiot.privyhub.streaming.MovieMove.fromSystem() }
+    @Volatile private var movieMoveOffered = false
+    @Volatile private var movieMoveBeatMs = com.safeiot.privyhub.streaming.MovieMove.BEAT_MS
+    @Volatile private var movieMoveBeating = false
+    @Volatile private var movieMoveSrc: String? = null
+    @Volatile private var movieMoveHash = ""
+    @Volatile private var movieMoveAwaiting: String? = null
+    private var movieMoveStages: com.safeiot.privyhub.streaming.MovieMove.Stages? = null
+    private var movieMoveShownPickup: String? = null
+    private var movieMoveShownNotice: String? = null
+    private var movieMoveBarText: String? = null
+    private var movieMovePosAtPress = 0L
+
+    private fun movieMoveFind(id: String, nodes: List<SourceNode> = rootNodes): SourceNode? {
+        for (n in nodes) {
+            if (n.id == id) return n
+            movieMoveFind(id, n.children)?.let { return it }
+        }
+        return null
+    }
+
+    /** The menu's poll answer (null: not offered — a bar it drew is taken away). Main thread. */
+    private fun movieMoveOnPoll(json: JSONObject?) {
+        val mm = com.safeiot.privyhub.streaming.MovieMove
+        val list = if (json != null) mm.playingFrom(json) else emptyList()
+        movieMoveDrawBar(list)
+        if (json == null) return
+        mm.pickupFrom(json)?.let { movieMoveOnPickup(it) }
+        mm.noticeFrom(json.optJSONObject("movie_notice"))?.let { movieMoveOnNotice(it) }
+    }
+
+    /** "Playing on <name> · SWITCH HERE", one row a movie, in the status line while this device plays nothing. */
+    private fun movieMoveDrawBar(list: List<com.safeiot.privyhub.streaming.MovieMove.Playing>) {
+        if (list.isEmpty() || player != null) {
+            if (movieMoveBarText != null) {
+                movieMoveBarText = null
+                statusText.setOnClickListener(null)
+                statusText.isClickable = false
+                statusText.isFocusable = false
+            }
+            return
+        }
+        val text = com.safeiot.privyhub.streaming.MovieMove.barRows(list).joinToString("\n")
+        if (text == movieMoveBarText) return
+        movieMoveBarText = text
+        statusText.text = text
+        if (list.any { it.switchHere }) {
+            statusText.isFocusable = true
+            statusText.setOnClickListener { movieMoveSwitchHere() }
+        } else {
+            statusText.setOnClickListener(null)
+            statusText.isClickable = false
+            statusText.isFocusable = false
+        }
+    }
+
+    private fun movieMoveSwitchHere() {
+        val host = getCompanionHost()
+        if (host.isBlank()) return
+        val press = android.os.SystemClock.uptimeMillis()
+        statusText.text = "Switching here…"
+        networkExecutor.execute {
+            try {
+                val r = JSONObject(httpPost("http://$host:$CONTROL_PORT${com.safeiot.privyhub.streaming.MovieMove.SWITCH_PATH}"))
+                runOnUiThread {
+                    if (!r.optBoolean("ok", false)) {
+                        statusText.text = r.optString("text", "Couldn't switch here.")
+                        return@runOnUiThread
+                    }
+                    val st = com.safeiot.privyhub.streaming.MovieMove.Stages(press)
+                    st.told(android.os.SystemClock.uptimeMillis())
+                    movieMoveStartAt(r.optString("movie_move"), r.optString("src"), r.optLong("pos_ms", 0L),
+                        r.optString("text"), st)
+                }
+            } catch (error: Exception) {
+                Log.w(TAG, "movie switch here failed: ${error.javaClass.simpleName}")
+                runOnUiThread { statusText.text = "Couldn't switch here." }
+            }
+        }
+    }
+
+    private fun movieMoveOnPickup(p: com.safeiot.privyhub.streaming.MovieMove.Pickup) {
+        if (movieMoveShownPickup == p.request) return
+        movieMoveShownPickup = p.request
+        if (player != null && movieMoveBeating) {
+            // the hub only sends one to a device not playing a movie; a race: said failed, the sender gets RESUME
+            movieMoveTellStarted(p.request, false)
+            return
+        }
+        movieMoveStartAt(p.request, p.src, p.posMs, p.text,
+            com.safeiot.privyhub.streaming.MovieMove.Stages(android.os.SystemClock.uptimeMillis()))
+    }
+
+    private fun movieMoveOnNotice(n: com.safeiot.privyhub.streaming.MovieMove.Notice) {
+        val key = n.kind + ":" + n.request
+        if (movieMoveShownNotice == key) return
+        movieMoveShownNotice = key
+        if (com.safeiot.privyhub.streaming.MovieMove.stopsOnBeat(n)) {
+            if (movieMoveBeating) movieMoveStopHere(n.text)
+            return
+        }
+        statusText.text = n.text
+        if (n.resume && n.src.isNotEmpty()) {
+            val at = com.safeiot.privyhub.streaming.MovieMove.resumeAt(n.posMs, movieMovePosAtPress)
+            AlertDialog.Builder(this)
+                .setTitle("PrivyHub")
+                .setMessage(n.text)
+                .setPositiveButton("RESUME") { _, _ -> movieMoveStartAt(null, n.src, at, "Resuming…", null) }
+                .setNegativeButton("OK", null)
+                .show()
+        } else {
+            android.widget.Toast.makeText(this, n.text, android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+
+    /** Start a movie by its source id at a place (a pickup, a Switch here, a RESUME): no "Resume from" question. */
+    private fun movieMoveStartAt(request: String?, src: String, posMs: Long, text: String,
+                                 stages: com.safeiot.privyhub.streaming.MovieMove.Stages?) {
+        if (src.isEmpty()) return
+        val host = getCompanionHost()
+        if (host.isBlank()) { request?.let { movieMoveTellStarted(it, false) }; return }
+        movieMoveAwaiting = request
+        movieMoveStages = stages
+        statusText.text = text
+        val node = movieMoveFind(src) ?: SourceNode(id = src, name = "the movie", nodeType = "source")
+        val direct = node.playback
+        if (direct != null && !direct.url.isNullOrBlank()) {
+            beginPlayback(node = node, playback = direct, mediaUrl = direct.url, startPositionMs = posMs,
+                clearSavedProgress = false)
+            stages?.started(android.os.SystemClock.uptimeMillis())
+            return
+        }
+        releasePlayer()
+        networkExecutor.execute {
+            try {
+                val playback = parseStartedSourcePlayback(httpPost("http://$host:$CONTROL_PORT/sources/$src/start"))
+                val mediaUrl = "http://$host:${playback.port}${playback.path}"
+                runOnUiThread {
+                    beginPlayback(node = node, playback = playback, mediaUrl = mediaUrl, startPositionMs = posMs,
+                        clearSavedProgress = false)
+                    stages?.started(android.os.SystemClock.uptimeMillis())
+                }
+            } catch (error: Exception) {
+                Log.w(TAG, "movie start for a move failed: ${error.javaClass.simpleName}")
+                movieMoveAwaiting = null
+                request?.let { movieMoveTellStarted(it, false) }
+                runOnUiThread { statusText.text = "Couldn't start the movie here." }
+            }
+        }
+    }
+
+    private fun movieMoveTellStarted(request: String, ok: Boolean) {
+        val host = getCompanionHost()
+        if (host.isBlank()) return
+        networkExecutor.execute {
+            try {
+                httpPost("http://$host:$CONTROL_PORT${com.safeiot.privyhub.streaming.MovieMove.startedPath(request, ok)}")
+            } catch (error: Exception) {
+                Log.w(TAG, "movie started answer failed: ${error.javaClass.simpleName}")
+            }
+        }
+    }
+
+    /** Called from playMedia (a movie, not live TV): the first picture answers a waiting move; the beat starts. */
+    private fun movieMoveAttach(exoPlayer: ExoPlayer, url: String, sourceId: String) {
+        if (!movieMoveOffered) { movieMoveAwaiting = null; return }
+        movieMoveSrc = sourceId
+        movieMoveHash = com.safeiot.privyhub.streaming.MovieReport.movieHash(url)
+        exoPlayer.addListener(object : Player.Listener {
+            override fun onRenderedFirstFrame() {
+                val req = movieMoveAwaiting ?: return
+                movieMoveAwaiting = null
+                movieMoveStages?.let {
+                    it.picture(android.os.SystemClock.uptimeMillis())
+                    Log.i(TAG, it.line())
+                }
+                movieMoveTellStarted(req, true)
+            }
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                val req = movieMoveAwaiting ?: return
+                movieMoveAwaiting = null
+                movieMoveTellStarted(req, false)
+            }
+        })
+        movieMoveBeating = true
+        castHandler.removeCallbacks(movieMoveBeat)
+        castHandler.post(movieMoveBeat)
+    }
+
+    private val movieMoveBeat: Runnable = object : Runnable {
+        override fun run() {
+            if (!movieMoveBeating) return
+            val p = player ?: return
+            val src = movieMoveSrc ?: return
+            val host = getCompanionHost()
+            val pos = p.currentPosition
+            val state = if (p.playWhenReady) "playing" else "paused"
+            val movie = movieMoveHash
+            if (host.isNotBlank()) networkExecutor.execute {
+                try {
+                    val r = JSONObject(httpPost("http://$host:$CONTROL_PORT" +
+                        com.safeiot.privyhub.streaming.MovieMove.beatPath(src, movie, pos, state)))
+                    val n = com.safeiot.privyhub.streaming.MovieMove.noticeFrom(r.optJSONObject("notice"))
+                    if (com.safeiot.privyhub.streaming.MovieMove.stopsOnBeat(n)) runOnUiThread { movieMoveOnNotice(n!!) }
+                } catch (_: Exception) {
+                    // a missed beat: the next one (the hub's play goes stale after its own time)
+                }
+            }
+            castHandler.postDelayed(this, movieMoveBeatMs)
+        }
+    }
+
+    /** From releasePlayer: the beat stops and the hub hears the movie ended here (once). */
+    private fun movieMoveEndBeat() {
+        if (!movieMoveBeating) return
+        movieMoveBeating = false
+        castHandler.removeCallbacks(movieMoveBeat)
+        val src = movieMoveSrc ?: return
+        val host = getCompanionHost()
+        if (host.isBlank()) return
+        networkExecutor.execute {
+            try {
+                httpPost("http://$host:$CONTROL_PORT" +
+                    com.safeiot.privyhub.streaming.MovieMove.beatPath(src, movieMoveHash, 0L, "ended"))
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /** This device's movie went to another: stop here without stopping the hub's source (the other device plays it). */
+    private fun movieMoveStopHere(text: String) {
+        releasePlayer()
+        activeSourceId = null
+        renderCurrentPage()
+        statusText.text = text
+        android.widget.Toast.makeText(this, text, android.widget.Toast.LENGTH_LONG).show()
+    }
+
+    private fun movieMoveReadTargets(host: String): Pair<List<Pair<String, String>>, List<String>> {
+        val r = JSONObject(httpPost("http://$host:$CONTROL_PORT${com.safeiot.privyhub.streaming.MovieMove.TARGETS_PATH}"))
+        val can = r.optJSONArray("targets")
+        val cannot = r.optJSONArray("unable")
+        val ok = (0 until (can?.length() ?: 0)).mapNotNull { i ->
+            can?.optJSONObject(i)?.let { it.optString("id") to it.optString("name", "a paired device") }
+        }.filter { it.first.isNotEmpty() }
+        val why = (0 until (cannot?.length() ?: 0)).mapNotNull { i -> cannot?.optJSONObject(i)?.optString("text") }
+            .filter { it.isNotEmpty() }
+        return ok to why
+    }
+
+    /** The stop button while a movie plays (offered): Stop, Move to <name>, Cancel; nowhere to move: today's stop. */
+    private fun movieMoveStopOrMove() {
+        val host = getCompanionHost()
+        if (host.isBlank()) { stopPlaybackAndRemoteSource(); return }
+        networkExecutor.execute {
+            val targets = try { movieMoveReadTargets(host).first } catch (_: Exception) { emptyList() }
+            runOnUiThread {
+                if (targets.isEmpty() || player == null) { stopPlaybackAndRemoteSource(); return@runOnUiThread }
+                val b = AlertDialog.Builder(this).setTitle("PrivyHub")
+                    .setPositiveButton("Stop") { _, _ -> stopPlaybackAndRemoteSource() }
+                    .setNegativeButton("Cancel", null)
+                if (targets.size == 1) {
+                    b.setNeutralButton("Move to ${targets[0].second}") { _, _ -> movieMoveSend(targets[0].first, "move") }
+                } else {
+                    b.setNeutralButton("Move to…") { _, _ ->
+                        AlertDialog.Builder(this).setTitle("Move to")
+                            .setItems(targets.map { it.second }.toTypedArray()) { _, i -> movieMoveSend(targets[i].first, "move") }
+                            .setNegativeButton("Cancel", null).show()
+                    }
+                }
+                b.show()
+            }
+        }
+    }
+
+    /** A movie's long-press (offered): Play on <name> (or the words of why none can). */
+    private fun movieMovePlayOn(node: SourceNode) {
+        val host = getCompanionHost()
+        if (host.isBlank()) return
+        networkExecutor.execute {
+            val (targets, why) = try { movieMoveReadTargets(host) } catch (_: Exception) { emptyList<Pair<String, String>>() to emptyList() }
+            runOnUiThread {
+                if (targets.isEmpty()) {
+                    android.widget.Toast.makeText(this, why.firstOrNull() ?: "No other device can play it now.",
+                        android.widget.Toast.LENGTH_LONG).show()
+                    return@runOnUiThread
+                }
+                AlertDialog.Builder(this).setTitle("Play on")
+                    .setItems(targets.map { "Play on ${it.second}" }.toTypedArray()) { _, i ->
+                        movieMoveSend(targets[i].first, "play", node.id, "", 0L)
+                    }
+                    .setNegativeButton("Cancel", null).show()
+            }
+        }
+    }
+
+    private fun movieMoveSend(target: String, kind: String, srcIn: String? = null, movieIn: String? = null,
+                              posIn: Long = -1L) {
+        val host = getCompanionHost()
+        if (host.isBlank()) return
+        val src = srcIn ?: movieMoveSrc ?: return
+        val movie = movieIn ?: movieMoveHash
+        val pos = if (posIn >= 0L) posIn else (player?.currentPosition ?: 0L)
+        movieMovePosAtPress = pos
+        val press = android.os.SystemClock.uptimeMillis()
+        networkExecutor.execute {
+            try {
+                val r = JSONObject(httpPost("http://$host:$CONTROL_PORT" +
+                    com.safeiot.privyhub.streaming.MovieMove.movePath(target, kind, src, movie, pos)))
+                val told = android.os.SystemClock.uptimeMillis() - press
+                runOnUiThread {
+                    val text = r.optString("text", if (r.optBoolean("ok")) "" else "Couldn't move it.")
+                    Log.i(TAG, "movie move told_ms=$told kind=$kind ok=${r.optBoolean("ok")}")
+                    if (r.optBoolean("ok") && r.optBoolean("stop_here")) movieMoveStopHere(text)
+                    else android.widget.Toast.makeText(this, text, android.widget.Toast.LENGTH_LONG).show()
+                }
+            } catch (error: Exception) {
+                Log.w(TAG, "movie move failed: ${error.javaClass.simpleName}")
+                runOnUiThread { statusText.text = "Couldn't reach the hub." }
+            }
+        }
+    }
+
+
     // ---- B333: Play on TV and Move a running game (all of it only when the hub's status carries `cast`) ----------
 
     @Volatile
@@ -17250,6 +17635,9 @@ private fun requestGameStateAction(
         val paired = c?.optBoolean("paired", false) == true
         castOffered = Cast.offered(c != null, paired)
         castSwitch = Cast.switchOffered(castOffered, c?.has("switch") == true)   // B346 (absent: false, today's app)
+        // B394: a movie's moves (the property on, paired, and `cast.movie` in the status; else false: today's app)
+        movieMoveOffered = com.safeiot.privyhub.streaming.MovieMove.offered(movieMovePropertyOn && castOffered, c)
+        movieMoveBeatMs = com.safeiot.privyhub.streaming.MovieMove.beatMs(c)
         castFailFast = Cast.failFastOffered(castSwitch, c?.optJSONObject("switch")?.optInt("fail_fast", 0) ?: 0)
         val sw = c?.optJSONObject("switch")
         castInflight = Cast.inflightOffered(castSwitch, sw?.optInt("inflight", 0) ?: 0)   // B356 (absent: false)
@@ -17320,7 +17708,9 @@ private fun requestGameStateAction(
         if (host.isBlank()) return
         castPollInFlight = true
         // on its menu = PrivyHub in front with no live TV or video playing in it
-        val path = Cast.pollPath(castDeviceClass, player == null, castTakes(), castSwitch)
+        val path = Cast.pollPath(castDeviceClass, player == null, castTakes(), castSwitch) +
+            com.safeiot.privyhub.streaming.MovieMove.pollSuffix(movieMoveOffered)   // B394 (off: "")
+        val mmOn = movieMoveOffered
         networkExecutor.execute {
             try {
                 val json = JSONObject(httpPost("http://$host:$CONTROL_PORT$path"))
@@ -17335,6 +17725,7 @@ private fun requestGameStateAction(
                     castMenu.onPollOk()
                     if (pickup != null && pickup.request.isNotEmpty()) castOnPickup(pickup)
                     if (notice != null) castOnNotice(notice)
+                    if (mmOn || movieMoveBarText != null) movieMoveOnPoll(if (mmOn) json else null)   // B394
                 }
             } catch (_: Exception) {
                 // a missed poll is the next second's; B340: three in a row stop it and the menu reads the status once

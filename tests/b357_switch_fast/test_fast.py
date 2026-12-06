@@ -52,8 +52,8 @@ class SlowSave:
         self.order.append("save_ended")
         if not self.ok:
             raise RuntimeError("the save failed")
-        self.emu.recovery = True
-        self.emu.log.append(("recovery_save",))
+        self.emu.switch_kept = True                 # B389 (queue DF): a switch's kept save is in its own place
+        self.emu.log.append(("switch_save",))
         return {"ok": True}
 
 
@@ -65,7 +65,7 @@ def rig(environ, slow=None):
     r.launch(PHONE, G1)
     r.ready(PHONE)
     if slow is not None:
-        r.p._emulator.save_recovery_state = slow
+        r.p._emulator.save_switch_state = slow     # B389: the switch's own save (used only under SAVE_ASIDE)
     real_resume = r.p._emulator.resume
 
     def resume():
@@ -75,6 +75,11 @@ def rig(environ, slow=None):
 
     r.p._emulator.resume = resume
     return r
+
+
+def kept(r):
+    """A kept save present: the recovery's (without SAVE_ASIDE) or, under it, the switch's own (B389)."""
+    return bool(r.emu.recovery or getattr(r.emu, "switch_kept", False))
 
 
 def steps(r):
@@ -117,7 +122,7 @@ class SaveAside(unittest.TestCase):
         out = r.post(TAB, "cast-switch")
         self.assertTrue(out["ok"])                             # answered while the save still runs
         self.assertTrue(slow.started.wait(2))
-        self.assertFalse(r.emu.recovery)
+        self.assertFalse(kept(r))
         self.assertEqual(r.post(PHONE, "cast-status")["notice"]["text"], "Moved to Tablet")   # the first told
         self.assertIn("pickup", r.poll(TAB))                   # a poll answered: the broker's lock is not held
         self.assertTrue(r.launch(TAB, G1)["cast_joined"])      # the join begins while it runs
@@ -128,7 +133,7 @@ class SaveAside(unittest.TestCase):
         self.assertEqual(slow.order, ["save_started", "save_ended", "resumed"])
         # B360 (queue DA): the pause's own row after the notice
         self.assertEqual(steps(r), ["switch_started", "switch_paused", "switch_kept", "switch_resume_waited"])
-        self.assertFalse(r.emu.recovery)                        # discarded at the picture, as tonight
+        self.assertFalse(kept(r))                        # discarded at the picture, as tonight
 
     def test_never_resumed_before_the_save_ends(self):
         slow = SlowSave(None)
@@ -224,7 +229,7 @@ class AllThree(unittest.TestCase):
         out = r.post(TAB, "cast-switch")
         self.assertTrue(out["join"]["cast_joined"])            # answered with the join while the save runs
         self.assertTrue(out["join"]["paused"])
-        self.assertFalse(r.emu.recovery)
+        self.assertFalse(kept(r))
         self.assertFalse(r.get(PHONE, "status")["cast"]["owned_here"])   # B356: "not here" at once
         slow.release.set()
         self.assertEqual(r.ready(TAB)["cast_move"]["state"], "done")
@@ -232,7 +237,7 @@ class AllThree(unittest.TestCase):
         self.assertEqual(steps(r)[0], "switch_started")
         self.assertEqual(set(steps(r)), {"switch_started", "switch_paused", "switch_one_call", "switch_kept",
                                          "switch_resume_waited"})   # B360: switch_paused
-        self.assertFalse(r.emu.recovery)
+        self.assertFalse(kept(r))
 
     def test_dont_save_after_a_failed_switch_drops_the_save_made_beside(self):
         slow = SlowSave(None)
@@ -246,7 +251,7 @@ class AllThree(unittest.TestCase):
             time.sleep(0.02)
         r.clock.t += cast.MOVE_S + 1
         r.post(PHONE, "stop")
-        self.assertFalse(r.emu.recovery)
+        self.assertFalse(kept(r))
 
 
 if __name__ == "__main__":

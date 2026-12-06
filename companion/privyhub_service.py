@@ -1859,8 +1859,28 @@ if (os.environ.get("PRIVYHUB_CAST") or "").strip() == "1":
     import cast as _CAST
 
 
+# B393 (queue DF): PRIVYHUB_ROWS_MORE=1 only (absent: nothing imported, no sampler, no row)
+ROWS_MORE_PEERS = None
+if (os.environ.get("PRIVYHUB_ROWS_MORE") or "").strip() == "1":
+    import rows_more as _rows_more
+
+    ROWS_MORE_PEERS = _rows_more.PeerRows(PROJECT_ROOT)
+
+
 def _cast_set_caller(handler: Any) -> None:
     """B332: the request's caller for the games plugin (a paired device's id and the name its user gave it)."""
+    _cast_set_caller_inner(handler)
+    if ROWS_MORE_PEERS is not None:   # B393: which paired device this overlay address is (memory only)
+        try:
+            caller = _CAST.current_caller()
+            if caller.paired:
+                ROWS_MORE_PEERS.note_request(str(handler.client_address[0]), caller.client_id, caller.name,
+                                             getattr(handler, "path", "") or "")
+        except Exception:
+            pass
+
+
+def _cast_set_caller_inner(handler: Any) -> None:
     decision = getattr(handler, "_session_decision", None)
     if decision is None:
         kind = "host-local" if str(handler.client_address[0]).startswith("127.") else "none"
@@ -1918,7 +1938,30 @@ if os.environ.get("PRIVYHUB_VOD_LOG", "").strip() == "1":
 
     VOD_CLIENT_LOG = _vod_client_log_from_environ(os.environ, PROJECT_ROOT)
 
+# B391 / B392 (queue DF): a device's health beat and a movie's own report, rows only, each only with its own line
+# (PRIVYHUB_DEVICE_HEALTH=1 / PRIVYHUB_MOVIE_REPORT=1). Absent = today: nothing imported, no route, no status key.
+DEVICE_DIAG = None
+
+if (os.environ.get("PRIVYHUB_DEVICE_HEALTH", "").strip() == "1"
+        or os.environ.get("PRIVYHUB_MOVIE_REPORT", "").strip() == "1"):
+    import device_diag as _device_diag
+
+    DEVICE_DIAG = _device_diag.from_environ(os.environ, PROJECT_ROOT)
+
 CONTROLLER = PrivyHubController()
+
+# B391 / B392: the status says which of the two lines is on (`diag`), only when one is
+if DEVICE_DIAG is not None:
+    _controller_status_without_diag = CONTROLLER.status
+
+    def _controller_status_with_diag() -> dict[str, Any]:
+        payload = _controller_status_without_diag()
+        field = DEVICE_DIAG.status_field()
+        if field:
+            payload["diag"] = field
+        return payload
+
+    CONTROLLER.status = _controller_status_with_diag
 
 # G5-S1: /status gains the wan object while a stream reports, only with the
 # flag set (the status method itself is unchanged).
@@ -2313,6 +2356,25 @@ class PrivyHubRequestHandler(
                     result = _vod_client_log.accept(payload)
                 except ValueError as exc:
                     self._send_json(400, {"ok": False, "error": str(exc)})
+                    return
+                self._send_json(200, result)
+                return
+
+            # B391 / B392 (queue DF): rows only, each only with its own line (looked up, as B35's)
+            if (
+                (_diag := globals().get("DEVICE_DIAG")) is not None
+                and request_path in ("/diagnostics/device-health", "/diagnostics/movie-report")
+            ):
+                writer = _diag.health if request_path.endswith("device-health") else _diag.movie
+                if writer is None:
+                    self._send_json(404, {"ok": False, "error": "not found"})
+                    return
+                try:
+                    payload, _ = self._read_json_body(max_bytes=writer.max_body)
+                    caller = _CAST.current_caller() if globals().get("_CAST") is not None else None
+                    result = writer.accept(payload, caller)
+                except ValueError as exc:
+                    self._send_json(400, {"ok": False, "error": str(exc)[:120]})
                     return
                 self._send_json(200, result)
                 return
@@ -2756,6 +2818,12 @@ def main(
     )
 
     CONTROLLER.start_server()
+
+    # B393 (queue DF): the answer's time on every access row and the overlay's peers by device, only with
+    # PRIVYHUB_ROWS_MORE=1 (absent: the handler untouched, no sampler)
+    if ROWS_MORE_PEERS is not None:
+        _rows_more.install_access_timing(PrivyHubRequestHandler)
+        ROWS_MORE_PEERS.start()
 
     httpd = ThreadingHTTPServer(
         (

@@ -148,6 +148,16 @@ _switch = None
 if _cast is not None and (os.environ.get("PRIVYHUB_SWITCH") or "").strip() == "1":
     import switch as _switch
 
+# B394 (queue DF): a movie moves between devices like a game, only with PRIVYHUB_MOVIE_MOVE=1 (and CAST). Absent = today.
+_movie_move = None
+if _cast is not None and (os.environ.get("PRIVYHUB_MOVIE_MOVE") or "").strip() == "1":
+    import movie_move as _movie_move
+
+# B393 (queue DF): the hub's missing rows (start_steps, move_left), only with PRIVYHUB_ROWS_MORE=1. Absent = today.
+_rows_more = None
+if (os.environ.get("PRIVYHUB_ROWS_MORE") or "").strip() == "1":
+    import rows_more as _rows_more
+
 # LAN-R2: PRIVYHUB_LAN_LOSS_RULE=bidir -- the ladder's rule steps down when the link is bad in both directions (its
 # own uplink silences). The ladder's module global is set here, so adaptive_bitrate_live is untouched. Absent = today.
 _lan_bidir = None
@@ -368,6 +378,12 @@ class GamesPlugin:
         # B346: the switch beside the broker (absent: none)
         self._switch = (_switch.Switch(self._cast_broker, self._recovery._log)
                         if _switch is not None and self._cast_broker is not None else None)
+        # B394: the movies' own broker beside the game's (absent: none)
+        self._movie_moves = (_movie_move.MovieMoves(self._cast_broker, self._recovery._log)
+                             if _movie_move is not None and self._cast_broker is not None else None)
+        # B393: a move given back says who is left holding the game (absent: the broker untouched)
+        if _rows_more is not None and self._cast_broker is not None:
+            _rows_more.install_broker_rows(self._cast_broker, self._recovery._log, self._rows_more_stream_running)
         # B20: the umbrella's read-back, beside each module's own config row
         # B21: the import-time apply's result (no second apply here); `reapply` [] = nothing new since
         if _link_recovery is not None:
@@ -3464,6 +3480,8 @@ class GamesPlugin:
             # B332: whether the live game is this device's (the app asks before Resume takes it; absent: today)
             if _cast is not None and getattr(self, "_cast_broker", None) is not None:
                 payload["cast"] = self._cast_broker.status_field(_cast.current_caller())
+                if getattr(self, "_movie_moves", None) is not None:   # B394 (absent: no key)
+                    payload["cast"]["movie"] = self._movie_moves.status_field()
                 if _switch is not None and getattr(self, "_switch", None) is not None:   # B346 (absent: no key)
                     payload["cast"]["switch"] = self._switch.status_field(payload["cast"])   # B356: lines only
             return payload
@@ -3510,6 +3528,8 @@ class GamesPlugin:
             # B332: the app shows Play on TV / Move only when this is here (absent: today's status)
             if _cast is not None and getattr(self, "_cast_broker", None) is not None:
                 payload["cast"] = self._cast_broker.status_field(_cast.current_caller())
+                if getattr(self, "_movie_moves", None) is not None:   # B394 (absent: no key)
+                    payload["cast"]["movie"] = self._movie_moves.status_field()
                 if _switch is not None and getattr(self, "_switch", None) is not None:   # B346 (absent: no key)
                     payload["cast"]["switch"] = self._switch.status_field(payload["cast"])   # B356: lines only
             return payload
@@ -3737,16 +3757,33 @@ class GamesPlugin:
             keep_blank_values=False,
         )
 
+        # B394: the movies' own calls, and the menu's poll noted (PRIVYHUB_MOVIE_MOVE=1; absent: today)
+        _mm = getattr(self, "_movie_moves", None) if _movie_move is not None else None
+        if _mm is not None:
+            if action in _movie_move.ACTIONS:
+                return _mm.handle(_cast.current_caller(), action, query)
+            if action == "cast-poll":
+                _mm.note_poll(_cast.current_caller(), query)
+
         # B346: Switch here, the target list with reasons, and the owner-only calls (PRIVYHUB_SWITCH=1; absent: today)
         if _switch is not None and getattr(self, "_switch", None) is not None:
             switched = self._switch.before_post(
                 _cast.current_caller(), action, query, self._live_session, self._cast_pause_keep_and_stop,
                 # B356 / B357: used only under PRIVYHUB_SWITCH_INFLIGHT / _SAVE_ASIDE / _ONE_CALL (absent: unread)
                 discard_kept=self._emulator.discard_recovery_state, pause_and_stop=self._cast_pause_and_stop,
-                keep=self._emulator.save_recovery_state,
+                # B389: a switch's kept save in its own place, with its own discard (never the recovery index)
+                keep=self._emulator.save_switch_state, discard_aside=self._emulator.discard_switch_state,
                 # B361: the one call's join re-aims the running pads (no new pads, no 0.35-s wait)
                 join=lambda who, gid: self._cast_join(who, gid, client_ip, owns_now=False, reaim=True))
             if switched is not None:
+                if _mm is not None and action == "cast-poll":   # B394: the poll's movies, pickup and notice
+                    switched = _mm.poll_extra(_cast.current_caller(), switched)
+                # B393: a refused switch says who is left holding the game (absent: no row)
+                if _rows_more is not None and isinstance(switched, dict) and switched.get("refused") and \
+                        action in ("cast-switch", "launch"):
+                    _rows_more.move_left_row(self._recovery._log, "refused:" + str(switched.get("refused"))[:24],
+                                             None, getattr(self._cast_broker, "owner", None),
+                                             self._rows_more_stream_running)
                 return switched
 
         # B131: the onn's SAVE / LOAD while a hub mini game is starting or playing: refused plainly, nothing sent
@@ -3765,7 +3802,10 @@ class GamesPlugin:
         # B332: the casts' own calls (PRIVYHUB_CAST=1 only; absent: unknown actions, as today)
         if (_cast is not None and getattr(self, "_cast_broker", None) is not None
                 and action in self.CAST_ACTIONS):
-            return self._cast_action(action, query)
+            out = self._cast_action(action, query)
+            if _mm is not None and action == "cast-poll":   # B394: the poll's movies, pickup and notice
+                out = _mm.poll_extra(_cast.current_caller(), out)
+            return out
         # B332: only the device that owns the game starts or stops its stream (a move's device excepted)
         if (_cast is not None and getattr(self, "_cast_broker", None) is not None
                 and action in ("native-stream-start", "native-stream-stop")):
@@ -4328,9 +4368,11 @@ class GamesPlugin:
                 self._adaptive_bitrate_session_ended()
             # B362: under PRIVYHUB_SWITCH_WARM a switch's device reads the pause's status while the kept save runs
             # (the emulator's own status waits on its lock, which the save holds: B357's finding); else today's read
+            _rm_t0 = time.monotonic()   # B393 (PRIVYHUB_ROWS_MORE only: read below)
             _warm_status = (self._switch.join_status(_cast.current_caller())
                             if self._switch_warm() is not None else None)
             game_status = _warm_status if _warm_status is not None else self._emulator.status()
+            _rm_t1 = time.monotonic()
             if not game_status.get("active", False):
                 raise RuntimeError("Launch a game before starting Native Video Alpha.")
             # B246: the quiet stop on the onn (PRIVYHUB_ONN_QUIET=1 and a non-empty local list; its own thread)
@@ -4379,6 +4421,14 @@ class GamesPlugin:
                                              if "players_joined" in query else {}))
                 # B38: count only the slots whose state changes (a stable-slot client's key turns it on)
                 _pad_slots.enable_changes(getattr(getattr(self._native_stream, "_session_io", None), "controller", None))
+            _rm_parts = None
+            if _rows_more is not None:   # B393: the stream's own parts (stop, spawn, check) into this dict
+                _rm_parts = {}
+                try:
+                    self._native_stream.start_parts = _rm_parts
+                except Exception:
+                    _rm_parts = None
+            _rm_t2 = _rm_t3 = None
             try:
                 if not game_status.get("paused", False):
                     try:
@@ -4393,6 +4443,7 @@ class GamesPlugin:
                             "Game did not remain paused for stream stabilization."
                         )
 
+                _rm_t2 = time.monotonic()
                 # B22: a guarded restart on a running stream answers before the old teardown (absent: today's start)
                 if _restart_fast is not None and guard_end and _restart_fast.RestartFast.eligible(self._native_stream):
                     payload = self._restart_fast.start(
@@ -4418,6 +4469,12 @@ class GamesPlugin:
                     "client_ip": client_ip,
                     "port": port,
                 }
+                if _rows_more is not None:   # B393: the start's steps, in ms
+                    _rm_t3 = time.monotonic()
+                    _rows_more.start_steps_row(self._recovery._log, int((_rm_t1 - _rm_t0) * 1000),
+                                               int((_rm_t2 - _rm_t1) * 1000), int((_rm_t3 - _rm_t2) * 1000),
+                                               _rm_parts, True, "warm" if self._switch_warm() is not None else
+                                               ("restart_fast" if guard_end and _restart_fast is not None else "fresh"))
                 # B275: the marks asked and read back so far (the video's at the relay's start; the pad's and the
                 # audio's as their sockets open), never the address (absent: no row)
                 if _dscp is not None:
@@ -4529,8 +4586,12 @@ class GamesPlugin:
             # B332: a move's second device has its picture up: it owns the game; the move's recovery save goes
             cast_ready = None
             if _cast is not None and getattr(self, "_cast_broker", None) is not None:
-                cast_ready = self._cast_broker.on_ready(_cast.current_caller(),
-                                                        self._emulator.discard_recovery_state)
+                discard = self._emulator.discard_recovery_state
+                # B389 (PRIVYHUB_SWITCH_SAVE_ASIDE only): a switch's own kept save is discarded from its own place
+                if (_switch is not None and getattr(self, "_switch", None) is not None
+                        and getattr(self._switch, "save_aside", False)):
+                    discard = self._switch.ready_discard(_cast.current_caller(), discard)
+                cast_ready = self._cast_broker.on_ready(_cast.current_caller(), discard)
             # C3-L4-L1: a session that starts starts at 7000 with no history.
             if not released.get("recovered", False):
                 self._adaptive_bitrate_session_ended()
@@ -4695,6 +4756,13 @@ class GamesPlugin:
         except Exception:
             pass
         return status
+
+    def _rows_more_stream_running(self) -> bool | None:
+        """B393: whether a stream is running now (for `move_left`); None when it cannot be read."""
+        try:
+            return bool((self._native_stream.status() or {}).get("active"))
+        except Exception:
+            return None
 
     def _cast_pause_keep_and_stop(self) -> dict[str, Any]:
         """A move: paused, the hub's own recovery save (as a stall keeps one; never a user slot), the stream down."""

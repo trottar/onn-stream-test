@@ -126,6 +126,9 @@ class VodRetryAndroid(
 
     fun cancel() = controller.cancel()
 
+    /** B395 (queue DF): a retry is under way (a safe point for the connection's way back: the read is reopened anyway). */
+    fun retrying(): Boolean = controller.retrying
+
     private fun show() {
         if (mark != null) {
             return

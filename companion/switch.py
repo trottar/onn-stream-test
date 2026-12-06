@@ -58,6 +58,12 @@ SILENT_FROM_OTHERS = frozenset({"native-stream-heartbeat", "native-stream-desync
 NEEDS_UPDATE_WORDS = ("This device's PrivyHub needs updating to use Switch here. "
                       "Play on and Move to still work with it.")
 
+# B390 (queue DF): Switch here that would pull a game from a device whose polls do not say `sw=1` (its app knows casts,
+# not the switch): refused at once, before anything is paused (12-06: three pulls from the TV box failed, each held
+# "busy" to its 45-s bound). A fault of this kept line, fixed in its own code: effective at the companion's next restart.
+HOLDER_NEEDS_UPDATE_WORDS = ("{name}'s PrivyHub needs updating before its game can be switched here. "
+                             "End the game there, or use Move to on {name}.")
+
 REASON_WORDS = {
     "not_open": "{name} — open PrivyHub on it",
     "setting_off": "{name} — Let other devices start games here is off",
@@ -159,6 +165,10 @@ class Switch:
         self.kept: dict[str, Any] = {}                # B356: moves whose kept save may still be on disk
         self.switches: set[str] = set()               # B356: the requests a Switch here opened (not a move's)
         self.aside: dict[str, _Aside] = {}            # B357: a kept save running beside its switch
+        # B389 (under SAVE_ASIDE): the switches whose kept save is in its own place (never the recovery index), and
+        # that place's own discard (the games plugin hands it in with each call; unread without SAVE_ASIDE)
+        self.aside_ids: set[str] = set()
+        self._discard_aside: Callable[[], Any] | None = None
         self.pause_parts: dict[str, Any] = {}          # B360: the pause's parts (the games plugin fills them)
         self.join_parts: dict[str, Any] = {}           # B361: the join's parts (the games plugin fills them)
         # B362: the stream kept warm across a switch — PRIVYHUB_SWITCH_WARM=1, used only with SAVE_ASIDE (its pause)
@@ -263,8 +273,14 @@ class Switch:
                 for r in pend:
                     r.resumed = True          # its kept save is gone with the game: never offered at a next start
                 self.kept.clear()
+                # B389 (SAVE_ASIDE): a switch's kept save is dropped from its own place; the recovery index only for a
+                # move's (as before). Without SAVE_ASIDE `aside_ids` is empty: today's one discard.
+                own = [r for r in pend if r.id in self.aside_ids]
                 try:
-                    discard_kept()
+                    if own and self._discard_aside is not None:
+                        self._discard_aside()
+                    if len(own) < len(pend):
+                        discard_kept()
                     dropped = True
                 except Exception:
                     dropped = False
@@ -288,10 +304,14 @@ class Switch:
                     discard_kept: Callable[[], Any] | None = None,
                     pause_and_stop: Callable[[], Any] | None = None,
                     keep: Callable[[], Any] | None = None,
-                    join: Callable[[Any, str], dict[str, Any]] | None = None) -> dict[str, Any] | None:
+                    join: Callable[[Any, str], dict[str, Any]] | None = None,
+                    discard_aside: Callable[[], Any] | None = None) -> dict[str, Any] | None:
         """None = the plugin goes on as with PRIVYHUB_CAST alone; else the answer. `live` is read only for a switch.
-        The four callables after `pause_keep_and_stop` are used only under their own lines (B356 / B357)."""
+        The callables after `pause_keep_and_stop` are used only under their own lines (B356 / B357; B389's
+        `discard_aside` only under SAVE_ASIDE)."""
         q = lambda k: ((query.get(k) or [""])[0] or "").strip()
+        if self.save_aside and discard_aside is not None:       # B389
+            self._discard_aside = discard_aside
         if action == "cast-poll":
             if caller.paired:
                 if q("sw") == "1":
@@ -463,6 +483,12 @@ class Switch:
                 return refuse("moving", MOVING_WORDS.format(to_name=away.to_name or "another device"))
             if owner.client_id == caller.client_id:
                 return refuse("owned_here", "This game is already playing here.")
+            # B390: the device holding the game must know the switch too (its own close on the "moved" notice and its
+            # stop); one whose last poll did not say sw=1 is refused here, nothing paused (a device the hub has not
+            # seen poll since its start is let through, as the caller's own check above)
+            if owner.client_id in b._seen and owner.client_id not in self.capable:
+                name = (owner.name or "").strip() or "The other device"
+                return refuse("holder_needs_update", HOLDER_NEEDS_UPDATE_WORDS.format(name=name))
             busy = next((r for r in b._requests.values() if r.kind == "move" and r.closed_at is None), None)
             if busy is not None:
                 return refuse("busy", f"The game is moving to {busy.to_name or 'another device'}. "
@@ -474,6 +500,7 @@ class Switch:
                 # for them: 0.9-1.4 s, and 2.6-2.8 s when the old sound's capture ran out its 2-s stop wait (B153's
                 # cause: `native_session_io.py` `_stop_linux_locked`, `_kill_process` → SIGTERM, wait 2 s, SIGKILL)
                 req = self._open_request(caller, owner, live)
+                self.aside_ids.add(req.id)                           # B389: its kept save in its own place
                 b._notice(owner.client_id, "moved", f"Moved to {caller.label()}", req.id)
                 self._row("switch_started", request=req.id, kept="aside", told="first",
                           told_ms=int((time.monotonic() - t_in) * 1000) if t_in is not None else None, **base)
@@ -592,6 +619,24 @@ class Switch:
                     self.b._notice(req.from_id, "move_failed", KEEP_FAILED_WORDS, req.id, resume=True)
         if not (finished and aside.ok):
             raise RuntimeError(KEEP_FAILED_WORDS.replace("here", f"on {req.from_name or 'the other device'}"))
+
+    def ready_discard(self, caller: Any, discard_recovery: Callable[[], Any]) -> Callable[[], Any]:
+        """B389 (SAVE_ASIDE): the discard `cast.on_ready` runs at a move's done (or the first device's RESUME): the
+        switch's own place for a switch whose kept save is there, else the recovery index as before. The request is
+        found as `on_ready` finds it."""
+        with self.b._lock:
+            for req in self.b._requests.values():
+                if req.kind != "move" or req.id not in self.aside_ids:
+                    continue
+                to_here = req.to_id == caller.client_id and (
+                    req.closed_at is None or (req.state == "failed" and not req.resumed))
+                back_here = req.from_id == caller.client_id and req.state == "failed" and not req.resumed
+                if to_here or back_here:
+                    discard = self._discard_aside
+                    if discard is None:
+                        return lambda: None          # never the recovery index for a switch's own save
+                    return discard
+        return discard_recovery
 
     # ---- B352: a join that could not start gives the game back at once --------------------------------------------
 

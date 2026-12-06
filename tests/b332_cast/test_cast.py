@@ -93,6 +93,17 @@ class Emu:
         removed, self.recovery = self.recovery, False
         return {"removed": removed}
 
+    # B389 (queue DF): a switch's kept save in its own place (under PRIVYHUB_SWITCH_SAVE_ASIDE), never the recovery's
+    def save_switch_state(self):
+        self.switch_kept = True
+        self.log.append(("switch_save",))
+        return {"ok": True}
+
+    def discard_switch_state(self):
+        self.log.append(("switch_discard",))
+        removed, self.switch_kept = getattr(self, "switch_kept", False), False
+        return {"removed": removed}
+
     def save_state(self, *a, **k):          # a user slot: never called by anything here
         raise AssertionError("a user slot was written")
 
