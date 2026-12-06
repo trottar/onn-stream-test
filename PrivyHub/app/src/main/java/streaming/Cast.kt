@@ -550,4 +550,341 @@ object Cast {
         } catch (_: Throwable) {
             true
         }
+
+    // ---- B365 (queue DB): the first device's stream closes on the notice inside 1.0 s ---------------------------------
+
+    /** The picture quiet this long (a warm switch stopped this device's packets) → the cast status read at once. */
+    const val QUIET_READ_MS = 250L
+    /** How often the quiet is checked (a timed post on the main looper, never a busy loop). */
+    const val QUIET_CHECK_MS = 100L
+
+    /** `debug.privyhub.quiet_read=0` = no quiet read (the 1-s watch only, as before queue DB). */
+    const val QUIET_READ_PROPERTY = "debug.privyhub.quiet_read"
+
+    fun propertyOn(value: String?): Boolean = value?.trim() != "0"
+
+    private fun systemProperty(name: String): String? =
+        try {
+            Class.forName("android.os.SystemProperties").getMethod("get", String::class.java).invoke(null, name) as? String
+        } catch (_: Throwable) {
+            null
+        }
+
+    fun quietReadFromSystem(): Boolean = propertyOn(systemProperty(QUIET_READ_PROPERTY))
+
+    /** One read a quiet spell, only on a switch-capable hub's watched stream; no picture yet (-1) is not quiet. */
+    fun quietReadDue(on: Boolean, outputAgeMs: Long, readThisSpell: Boolean): Boolean =
+        on && outputAgeMs >= QUIET_READ_MS && !readThisSpell
+
+    // ---- B369 (queue DB): picture → resumed on a warm join ---------------------------------------------------------
+
+    const val WARM_TICK_PROPERTY = "debug.privyhub.warm_tick_ms"
+    const val WARM_TICK_MS = 250L
+    const val UI_TICK_MS = 500L
+
+    /** The warm join's gate tick: 250 ms; the property's value (100-500 ms) else; 500 (or `0`) puts it back. */
+    fun warmTickMs(property: String?): Long {
+        val v = property?.trim().orEmpty()
+        if (v.isEmpty()) return WARM_TICK_MS
+        if (v == "0") return UI_TICK_MS
+        val n = v.toLongOrNull() ?: return WARM_TICK_MS
+        return n.coerceIn(100L, UI_TICK_MS)
+    }
+
+    /** The gate on its own faster tick: only a warm join's (the hub said `warm`), not in a recovery; a fresh start never. */
+    fun fastGateOn(warm: Boolean, joinGate: Boolean, recovery: Boolean, tickMs: Long): Boolean =
+        warm && joinGate && !recovery && tickMs < UI_TICK_MS
+
+    /** When a gate of `ticks` clean ticks at `tickMs` can release, from the first frame: a baseline tick, then the clean
+     *  ticks, the first frame landing anywhere inside a tick (ms, from..until). */
+    fun releaseWindowMs(ticks: Int, tickMs: Long): Pair<Long, Long> = Pair(ticks * tickMs, (ticks + 1) * tickMs)
+
+    fun warmTickFromSystem(): Long =
+        try {
+            val get = Class.forName("android.os.SystemProperties").getMethod("get", String::class.java)
+            warmTickMs(get.invoke(null, WARM_TICK_PROPERTY) as? String)
+        } catch (_: Throwable) {
+            WARM_TICK_MS
+        }
+
+    // ---- B370 (queue DB): a warm join with no picture falls back inside the same switch -------------------------------
+
+    /** No released game this long after a warm start's answer, and the picture quiet (none, or stopped): a fresh start. */
+    const val WARM_PICTURE_BOUND_MS = 2_500L
+    /** The fresh start's own bound; past it, the join has failed: the game goes back to the first device at once. */
+    const val FRESH_PICTURE_BOUND_MS = 6_000L
+    const val PICTURE_QUIET_MS = 500L
+
+    enum class NoPicture { WAIT, FRESH_START, GIVE_BACK }
+
+    /**
+     * One look, on the gate's tick, at a join's stream that has not resumed yet. `warm` = this stream was re-aimed (the
+     * hub said so); `fellBack` = this is the fresh start of a warm join that had no picture (once per switch).
+     * A picture that is flowing is never cut (the gate's own timeout handles a picture that is only unsteady).
+     */
+    fun noPicture(warm: Boolean, fellBack: Boolean, released: Boolean, sinceAnswerMs: Long, outputAgeMs: Long): NoPicture {
+        if (released || sinceAnswerMs < 0L) return NoPicture.WAIT
+        val quiet = outputAgeMs < 0L || outputAgeMs >= PICTURE_QUIET_MS
+        if (!quiet) return NoPicture.WAIT
+        return when {
+            fellBack && sinceAnswerMs >= FRESH_PICTURE_BOUND_MS -> NoPicture.GIVE_BACK
+            warm && !fellBack && sinceAnswerMs >= WARM_PICTURE_BOUND_MS -> NoPicture.FRESH_START
+            else -> NoPicture.WAIT
+        }
+    }
+
+    /** `debug.privyhub.warm_fall_back=0` = no fall-back (a warm join with no picture waits for the hub's 45-s bound). */
+    const val WARM_FALL_BACK_PROPERTY = "debug.privyhub.warm_fall_back"
+
+    fun warmFallBackFromSystem(): Boolean = propertyOn(systemProperty(WARM_FALL_BACK_PROPERTY))
+
+    /** The switches (by move id) whose warm join already fell back to a fresh start: never twice. Process-wide. */
+    private val fellBackMoves = java.util.Collections.synchronizedSet(HashSet<String>())
+
+    fun markFellBack(move: String): Boolean = move.isNotEmpty() && fellBackMoves.add(move)
+
+    fun fellBack(move: String): Boolean = move.isNotEmpty() && fellBackMoves.contains(move)
+
+    const val NO_PICTURE_WORDS = "The game didn't show here, so it went back to the other device."
+
+    // ---- B373 / B374 (queue DC): a stall after the first frame is a keyframe ask; no bound after the resume ----------
+
+    /** After a join's first frame, the picture quiet this long: the keyframe asked at once and the decoder let give way
+     *  at the hub's next parameter sets (before: the play watch's 2 s, then the resume watch's 1.5 s: about 2.8 s). */
+    const val STALL_QUIET_MS = 500L
+    /** After the ask, a new frame inside this bound, else the fall-back. The running encoder takes no runtime keyframe
+     *  (`keyframe_request.py` NO_RUNTIME_IDR), so what follows the ask is the next natural IDR, at most 250 ms away
+     *  (GOP 15 at 60 fps), with its in-band parameter sets, on which the decoder gives way; the emulator's fresh decoder
+     *  gave its first output 360-550 ms after its keyframe (12-05). 250 + 550 = 800, rounded up to the gate's 250-ms
+     *  tick: 1,000 ms. */
+    const val STALL_ASK_BOUND_MS = 1_000L
+    /** Asks a join gets; then a quiet picture falls back as before B373 (a flapping picture never holds a switch). */
+    const val STALL_ASKS_MAX = 2
+    /** `debug.privyhub.stall_ask=0` = no ask: a warm join's stall falls back at B370's 2.5 s, as before queue DC. */
+    const val STALL_ASK_PROPERTY = "debug.privyhub.stall_ask"
+
+    fun stallAskFromSystem(): Boolean = propertyOn(systemProperty(STALL_ASK_PROPERTY))
+
+    enum class JoinLook { WAIT, ASK_KEYFRAME, FRESH_START, GIVE_BACK }
+
+    /**
+     * One join's watch, looked at on the gate's tick until the game is resumed here. Pure, on the caller's clock.
+     * - B374: once the ready is sent and answered ([onResumed]), every fall-back and give-back bound is cancelled for
+     *   good: a later stall (the link recovery re-enters the gate and reads "not released") never gives back a game the
+     *   hub has already moved here (12-05 21:29:30Z). A ready in flight holds every bound too.
+     * - B373 (with [stallAsk], a warm join or its fresh start): after the first frame, a quiet of [STALL_QUIET_MS] asks
+     *   for a keyframe at once; a warm join falls back to a fresh start only if no frame follows the ask inside
+     *   [STALL_ASK_BOUND_MS]; the fresh start of a fallen-back join keeps its own 6-s give-back. A join with no first
+     *   frame at all keeps B370's fall-back. Without [stallAsk]: B370's [noPicture], unchanged.
+     */
+    class JoinWatch(val stallAsk: Boolean) {
+        var resumed = false; private set
+        var asks = 0; private set
+        private var askAtMs = -1L
+
+        /** The ready sent and answered `released`: no bound of this join fires from here. */
+        fun onResumed() { resumed = true; askAtMs = -1L }
+
+        fun look(nowMs: Long, warm: Boolean, fellBack: Boolean, released: Boolean, readyInFlight: Boolean,
+                 sinceAnswerMs: Long, outputAgeMs: Long, hadFirstFrame: Boolean): JoinLook {
+            if (resumed || released || readyInFlight || sinceAnswerMs < 0L) return JoinLook.WAIT
+            if (stallAsk && (warm || fellBack) && hadFirstFrame) {
+                // no output since the decoder gave way (-1) counts as quiet once there was a first frame
+                val quiet = outputAgeMs < 0L || outputAgeMs >= STALL_QUIET_MS
+                if (askAtMs >= 0L) {
+                    val sinceAsk = nowMs - askAtMs
+                    if (outputAgeMs in 0L until sinceAsk) { askAtMs = -1L; return JoinLook.WAIT }   // a frame followed
+                    if (sinceAsk < STALL_ASK_BOUND_MS) return JoinLook.WAIT
+                    askAtMs = -1L
+                    if (warm && !fellBack) return JoinLook.FRESH_START                            // none followed
+                } else if (quiet && asks < STALL_ASKS_MAX) {
+                    askAtMs = nowMs
+                    asks++
+                    return JoinLook.ASK_KEYFRAME
+                }
+                // (otherwise the picture is not quiet, and B370's rule below waits too: no 2.5-s fall-back while it flows)
+            }
+            return when (noPicture(warm, fellBack, false, sinceAnswerMs, outputAgeMs)) {
+                NoPicture.WAIT -> JoinLook.WAIT
+                NoPicture.FRESH_START -> JoinLook.FRESH_START
+                NoPicture.GIVE_BACK -> JoinLook.GIVE_BACK
+            }
+        }
+    }
+
+    // ---- B375 (queue DC): the bar inside 1.0 s, from the menu and from the stream -------------------------------------
+
+    /** The menu's poll while this device may be told its game moved (the notice rides on the poll). */
+    const val OWNER_POLL_MS = 250L
+    /** `debug.privyhub.owner_poll=0` = the 1-s poll always, as before queue DC. */
+    const val OWNER_POLL_PROPERTY = "debug.privyhub.owner_poll"
+
+    fun ownerPollFromSystem(): Boolean = propertyOn(systemProperty(OWNER_POLL_PROPERTY))
+
+    /** Every 250 ms on a hub with the switch in flight while this device owns the running game or its game is going
+     *  away (the 12-05 proof: the bar at 1.01-1.02 s, one 1-s poll after the notice); else the 1-s poll. */
+    fun menuPollMs(on: Boolean, inflight: Boolean, ownedHere: Boolean?, movingAwayTo: String?): Long =
+        if (on && inflight && (ownedHere == true || movingAwayTo != null)) OWNER_POLL_MS else POLL_MS
+
+    /** Once the stream has read a notice that closes it, its desync check stops: no "Reconnecting…" over the close, no
+     *  desync sent for a game that moved (the 12-05 proof: drawn at 1.22 s while the screen closed). */
+    fun desyncCheckOn(closingOnNotice: Boolean): Boolean = !closingOnNotice
+
+    // ---- B378 (queue DD): the stream screen closes at once on a notice ------------------------------------------------
+
+    /** Why the stream screen closes. Only [NOTICE] (a "moved" or "ended" notice read by the screen's own watch) is
+     *  changed by B378; a close the person asked for (Back, END), a refusal's close and the watch's code are not. */
+    enum class CloseWhy { NOTICE, PERSON, REFUSED, CODE, OTHER }
+
+    /** `debug.privyhub.notice_close=0` = the close on a notice as before queue DD: the window's close transition, and
+     *  the stream's pipeline stopped on the main thread when its surface goes. */
+    const val NOTICE_CLOSE_PROPERTY = "debug.privyhub.notice_close"
+
+    fun noticeCloseFromSystem(): Boolean = propertyOn(systemProperty(NOTICE_CLOSE_PROPERTY))
+
+    /** The close finishes with no window transition: the menu's first frame (with the bar) is the next thing drawn
+     *  (12-05 proof 3: the transition ran 1.13 s once, the bar seen only as it ended, 1.28 s). */
+    fun closeWithoutTransition(on: Boolean, why: CloseWhy): Boolean = on && why == CloseWhy.NOTICE
+
+    /** The pipeline's stop (the threads' joins, up to 4.5 s together, and the codec's release) leaves the main thread
+     *  when the surface goes on such a close, so the menu's bar redraw (posted to the same thread) is not held. */
+    fun stopOffMainThread(on: Boolean, finishing: Boolean, closingOnNotice: Boolean): Boolean =
+        on && finishing && closingOnNotice
+
+    // ---- B379 (queue DD): every ask of a join lets the decoder give way ----------------------------------------------
+
+    /** `debug.privyhub.ask_give_way=0` = queue DC's ask: a second ask while the resume watch is still up (its 5-s run
+     *  after the first ask's picture) is sent with the decoder not let give way. */
+    const val ASK_GIVE_WAY_PROPERTY = "debug.privyhub.ask_give_way"
+
+    fun askGiveWayFromSystem(): Boolean = propertyOn(systemProperty(ASK_GIVE_WAY_PROPERTY))
+
+    // ---- B383 (queue DE): the bar on the menu's first frame after a close on a notice --------------------------------
+
+    /** `debug.privyhub.hand_notice=0` = nothing handed: the menu's bar waits for its own status read, as queue DD. */
+    const val HAND_NOTICE_PROPERTY = "debug.privyhub.hand_notice"
+
+    fun handNoticeFromSystem(): Boolean = propertyOn(systemProperty(HAND_NOTICE_PROPERTY))
+
+    /** A handed notice older than this is not drawn (the menu came back for some other reason, much later). */
+    const val HANDED_NOTICE_MAX_MS = 5_000L
+
+    /** Handed over only on a close on a notice ("moved" / "ended"); no other close hands anything. */
+    fun handsNotice(on: Boolean, closingOnNotice: Boolean, n: Notice): Boolean =
+        on && closingOnNotice && closesStream(n)
+
+    @Volatile private var handed: Pair<Notice, Long>? = null
+
+    /** The stream screen, just before its close on a notice. */
+    fun handNotice(n: Notice, nowMs: Long) { handed = n to nowMs }
+
+    /** The menu, in onResume (before its first frame): the notice once, or null (none, or older than the bound). */
+    fun takeHandedNotice(nowMs: Long): Notice? {
+        val h = handed ?: return null
+        handed = null
+        return if (nowMs - h.second in 0..HANDED_NOTICE_MAX_MS) h.first else null
+    }
+
+    enum class HandedBar { MOVED, ENDED, NONE }
+
+    /** How the menu's first frame draws the bar from a handed notice: "Moved to <name>" holds it elsewhere (the B351
+     *  hold); "ended" takes it down; anything else draws nothing from it. The next status read confirms either. */
+    fun handedBar(switchOn: Boolean, n: Notice): HandedBar = when {
+        !switchOn -> HandedBar.NONE
+        movedToName(n) != null -> HandedBar.MOVED
+        n.kind == "ended" -> HandedBar.ENDED
+        else -> HandedBar.NONE
+    }
+
+    // ---- B384 (queue DE): the right words on a switch away --------------------------------------------------------
+
+    /** `debug.privyhub.not_owner_notice=0` = a not_owner answer closes with "can't open here" at once, as queue DD. */
+    const val NOT_OWNER_NOTICE_PROPERTY = "debug.privyhub.not_owner_notice"
+
+    fun notOwnerNoticeFromSystem(): Boolean = propertyOn(systemProperty(NOT_OWNER_NOTICE_PROPERTY))
+
+    enum class NotOwnerRead { PLAIN, NOTICE, READ_FIRST, CLOSING }
+
+    /**
+     * B384: what a stream screen does with a `not_owner` answer. [moving]: the answer says the game is moving (a
+     * `moving` word; tonight's hub logs it but does not send it); [closingOnNotice]: a "moved"/"ended" notice is
+     * already closing the screen; [noticeReadable]: the screen reads the hub's notices (it has a host and the cast
+     * watch). CLOSING = nothing more (the notice's words stand); NOTICE = "Moved to <name>" and the close on a notice;
+     * READ_FIRST = the notice read now, and the plain words only if it finds no notice that closes the screen.
+     */
+    fun notOwnerRead(on: Boolean, moving: Boolean, closingOnNotice: Boolean, noticeReadable: Boolean): NotOwnerRead =
+        when {
+            !on -> NotOwnerRead.PLAIN
+            closingOnNotice -> NotOwnerRead.CLOSING
+            moving -> NotOwnerRead.NOTICE
+            noticeReadable -> NotOwnerRead.READ_FIRST
+            else -> NotOwnerRead.PLAIN
+        }
+
+    /** An answer's `moving` word (the raw value): 1, "1" or true. Absent (tonight's hub) = false. */
+    fun answerSaysMoving(raw: Any?): Boolean = raw == 1 || raw == true || raw == "1" || raw == "true"
+
+    /** B384: the words of a move read from a not_owner answer (the same words as the hub's notice). */
+    fun movedWords(ownerName: String?): String =
+        "Moved to " + (if (ownerName.isNullOrBlank()) "another device" else ownerName.trim())
+
+    // ---- B385 (queue DE): one decoder rebuild at a time ------------------------------------------------------------
+
+    /** `debug.privyhub.one_rebuild=0` = queue DD's give-way: each parameter set after an ask may rebuild at once. */
+    const val ONE_REBUILD_PROPERTY = "debug.privyhub.one_rebuild"
+
+    fun oneRebuildFromSystem(): Boolean = propertyOn(systemProperty(ONE_REBUILD_PROPERTY))
+
+    /**
+     * B385: the most a rebuilt decoder is given for its first output before the next parameter sets may rebuild it
+     * again. An ask's bound is [STALL_ASK_BOUND_MS] (1 s) and it may rebuild [ResumeWatch.MAX_GIVE_WAY] (3) times, so
+     * three rebuilds at this spacing still fit inside it (0.9 s); a hardware decoder fed parameter sets and a keyframe
+     * gives its first output well inside it. Why three came inside 0.1 s: the receiver calls back at every SPS and
+     * every PPS (two calls a keyframe), and after a join's ask the give-way wait is 0 and the new decoder was judged on
+     * the old decoder's frame count until the watch's next 250-ms tick, so each call rebuilt until the cap of 3.
+     */
+    const val REBUILD_SPACING_MS = 300L
+
+    enum class Rebuild { GO, WAIT_RELEASE, WAIT_OUTPUT }
+
+    /**
+     * B385: may a give-way rebuild begin now? [replacedReleased]: the decoder an earlier rebuild replaced has finished
+     * its own release (true if none); [sinceGiveWayBuildMs]: how long ago the current decoder was built by a give-way
+     * (-1 = it was not); [renderedSinceBuild]: its frames shown. Off = queue DD's rule (always [Rebuild.GO]).
+     */
+    fun rebuildNow(on: Boolean, replacedReleased: Boolean, sinceGiveWayBuildMs: Long, renderedSinceBuild: Long): Rebuild {
+        if (!on) return Rebuild.GO
+        if (!replacedReleased) return Rebuild.WAIT_RELEASE
+        if (sinceGiveWayBuildMs in 0 until REBUILD_SPACING_MS && renderedSinceBuild == 0L) return Rebuild.WAIT_OUTPUT
+        return Rebuild.GO
+    }
+
+    // ---- B380 (queue DD): the join's look every 100 ms --------------------------------------------------------------
+
+    /** While a warm join waits for its picture to move, it is looked at this often (the quiet read's own check), so the
+     *  ask comes at 0.5-0.6 s of quiet (on the gate's 250-ms tick: 509-751 ms, 12-05 proof 3). */
+    const val JOIN_LOOK_MS = 100L
+    /** `debug.privyhub.join_look_ms`: 100 (absent); the value, 50-250 ms; `250` or `0` = tonight's (the gate's tick). */
+    const val JOIN_LOOK_PROPERTY = "debug.privyhub.join_look_ms"
+
+    fun joinLookMs(property: String?): Long {
+        val v = property?.trim().orEmpty()
+        if (v.isEmpty()) return JOIN_LOOK_MS
+        if (v == "0") return WARM_TICK_MS
+        val n = v.toLongOrNull() ?: return JOIN_LOOK_MS
+        return n.coerceIn(50L, WARM_TICK_MS)
+    }
+
+    fun joinLookFromSystem(): Long = joinLookMs(systemProperty(JOIN_LOOK_PROPERTY))
+
+    /** The look on its own tick only when it is faster than the gate's (else the gate's tick looks, as tonight). */
+    fun joinLookOwnTick(lookMs: Long, gateTickMs: Long): Boolean = lookMs < gateTickMs
+
+    /** When the ask comes, in ms of quiet, for a picture that stopped [phaseMs] after a look, looked at every [tickMs]:
+     *  the first look at or past [STALL_QUIET_MS]. For the tests and the record (100 → 500-599; 250 → 500-749). */
+    fun askAtQuietMs(tickMs: Long, phaseMs: Long): Long {
+        var t = tickMs - phaseMs
+        while (t < STALL_QUIET_MS) t += tickMs
+        return t
+    }
 }

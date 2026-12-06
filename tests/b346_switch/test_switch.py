@@ -254,11 +254,11 @@ class Targets(unittest.TestCase):
         r.poll(PHONE, sw=False)
         me = cast.Caller("session", "dev-me", "Me")
         out = r.post(me, "cast-targets", all="1")
-        self.assertEqual([t["name"] for t in out["targets"]], ["Living room"])
+        # B372 (queue DC): an older PrivyHub that knows casts is a target (`switch: 0`), not "needs updating"
+        self.assertEqual([(t["name"], t["switch"]) for t in out["targets"]], [("Living room", 1), ("Phone", 0)])
         why = {u["name"]: u["text"] for u in out["unable"]}
         self.assertEqual(why, {
             "Den": "Den — open PrivyHub on it",
-            "Phone": "Phone — its PrivyHub needs updating",
             "Tablet": "Tablet — Let other devices start games here is off",
         })
 

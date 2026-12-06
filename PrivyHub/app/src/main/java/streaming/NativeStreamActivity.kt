@@ -659,8 +659,11 @@ open class NativeStreamActivity :
             cacheSessionReport()
         }
 
+        // B378: a close on a notice stops the pipeline off the main thread (the bye's wait goes with it)
+        val stopOffMain = Cast.stopOffMainThread(noticeCloseOn, isFinishing, castClosingOnNotice)
+
         // B18: a finishing activity tells the host its session is ending, before the sender stops (null = today)
-        if (isFinishing) {
+        if (isFinishing && !stopOffMain) {
             stallMonitor?.let { m ->
                 m.requestBye()
                 val until = System.nanoTime() + 60_000_000L
@@ -680,8 +683,47 @@ open class NativeStreamActivity :
             )
         }
 
-        stopLocalPipeline()
+        if (stopOffMain) stopLocalPipelineOffMain() else stopLocalPipeline()
         sessionStarted = false
+    }
+
+    /** B378: the local stop has not finished yet (its thread marks the teardown gate's local end itself). */
+    @Volatile private var pipelineStopOffMain = false
+
+    /**
+     * B378 (queue DD): the close on a notice. On the main thread, only what must be: the Wi-Fi lock, and the video
+     * receiver (stopped first, so no parameter set builds a decoder on the surface that is going; its socket's close
+     * ends its worker at once). The bye's wait (60 ms at most), the pad sender, the audio and the decoder's release (the
+     * codec's stop on its worker, a join of up to 1 s) go to a thread, so the menu's bar redraw on the same main thread
+     * is not held behind them. A new stream's start still waits for them: the teardown gate's local end is marked only
+     * when the thread is done, and every codec is counted until released (B323).
+     */
+    private fun stopLocalPipelineOffMain() {
+        streamWifiLock?.release()
+        receiver?.stop()
+        receiver = null
+        val c = controllerSender; controllerSender = null
+        val a = audioReceiver; audioReceiver = null
+        val d = decoder; decoder = null
+        d?.let { noteDecoderClosed(it) }   // B321: its counts (read before its close; the last few frames may be missing)
+        val m = stallMonitor
+        m?.requestBye()
+        StreamTeardown.begin(teardownToken)   // B323: before the thread can mark its end
+        pipelineStopOffMain = true
+        thread(start = true, isDaemon = true, name = "PrivyHub-Stop-Off-Main") {
+            try {
+                if (m != null) {
+                    val until = System.nanoTime() + 60_000_000L
+                    while (m.byesSent == 0L && System.nanoTime() < until) Thread.sleep(5L)
+                }
+                try { c?.stop() } catch (_: Exception) { }
+                try { a?.stop() } catch (_: Exception) { }
+                try { d?.close() } catch (_: Exception) { }
+            } finally {
+                pipelineStopOffMain = false
+                StreamTeardown.localDone(teardownToken)
+            }
+        }
     }
 
     // B5: the lock follows the foreground (low-latency mode works only there); null = today.
@@ -706,8 +748,101 @@ open class NativeStreamActivity :
         override fun run() {
             if (isFinishing) return
             uiHandler.postDelayed(this, castWatchMs)
+            castWatchRead()
+        }
+    }
+
+    // B365 (queue DA→DB): on a switch-capable hub, this screen's picture going quiet is read at once — the cast status
+    // asked within about 0.35 s of the packets stopping (a warm switch holds them before the 1-s watch reads the
+    // notice), so the screen closes on "Moved to …" before the 1-s "Reconnecting…" (the 12-05 proof: 1.85-2.12 s once)
+    private val castQuietOn: Boolean by lazy {
+        castWatchOn && intent.getBooleanExtra(EXTRA_CAST_SWITCH, false) && Cast.quietReadFromSystem()
+    }
+    private var castQuietRead = false
+    private val castQuietTick = object : Runnable {
+        override fun run() {
+            if (isFinishing) return
+            uiHandler.postDelayed(this, Cast.QUIET_CHECK_MS)
+            val age = decoder?.lastOutputAgeMs() ?: -1L
+            if (Cast.quietReadDue(castQuietOn, age, castQuietRead) && castWatchRead()) {
+                castQuietRead = true          // one read per quiet spell; a read already in flight: the next check
+                Log.i(OverlayRuntime.TAG, "switch quiet read age_ms=$age")
+            } else if (age in 0 until Cast.QUIET_READ_MS) {
+                castQuietRead = false          // the picture back: the next quiet spell is read again
+            }
+        }
+    }
+
+    /** B375 (queue DC): a notice that closes this screen was read: no link recovery, no desync, no "Reconnecting…". */
+    @Volatile private var castClosingOnNotice = false
+
+    /** B378 (queue DD): `debug.privyhub.notice_close=0` = the close on a notice as before (read once). */
+    private val noticeCloseOn: Boolean by lazy { Cast.noticeCloseFromSystem() }
+
+    /** B378: a "moved" / "ended" notice closes this screen with no window transition, so the menu's first frame (the
+     *  bar) is the next thing drawn. Back, END, a refusal and the code keep their own close. Main thread. */
+    private fun finishOnNotice() {
+        val bare = Cast.closeWithoutTransition(noticeCloseOn, Cast.CloseWhy.NOTICE)
+        if (bare && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0)
+        }
+        finish()
+        if (bare && Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            @Suppress("DEPRECATION") overridePendingTransition(0, 0)
+        }
+        if (bare) Log.i(OverlayRuntime.TAG, "switch close on notice: no transition")
+    }
+
+    /** B383 (queue DE): `debug.privyhub.hand_notice=0` = nothing handed to the menu (read once). */
+    private val handNoticeOn: Boolean by lazy { Cast.handNoticeFromSystem() }
+    /** B384 (queue DE): `debug.privyhub.not_owner_notice=0` = a not_owner answer's words at once (read once). */
+    private val notOwnerNoticeOn: Boolean by lazy { Cast.notOwnerNoticeFromSystem() }
+    /** B384: the owner's name of a not_owner answer waiting for the notice read (null = none). */
+    private val notOwnerPending = java.util.concurrent.atomic.AtomicReference<String?>(null)
+
+    /** B375 / B378: a "moved" / "ended" notice closes this screen (once); B383: handed to the menu first. Any thread. */
+    private fun closeOnNotice(notice: Cast.Notice) {
+        if (castClosingOnNotice) return
+        castClosingOnNotice = true   // B375: the desync check stops now, before the close
+        if (Cast.handsNotice(handNoticeOn, true, notice)) {
+            Cast.handNotice(notice, android.os.SystemClock.uptimeMillis())
+            Log.i(OverlayRuntime.TAG, "switch close on notice: handed to the menu kind=${notice.kind}")
+        }
+        runOnUiThread {
+            if (!isFinishing) {
+                android.widget.Toast.makeText(this@NativeStreamActivity, notice.text,
+                    android.widget.Toast.LENGTH_LONG).show()
+                finishOnNotice()   // B378
+            }
+        }
+    }
+
+    /** B384 (queue DE): a not_owner answer (a start, a heartbeat or a ready): in a move it is read as the notice. */
+    private fun notOwnerSaid(ownerName: String, moving: Boolean) {
+        val host = intent.getStringExtra(EXTRA_COMPANION_HOST)?.trim().orEmpty()
+        when (Cast.notOwnerRead(notOwnerNoticeOn, moving, castClosingOnNotice, castWatchOn && host.isNotBlank())) {
+            Cast.NotOwnerRead.PLAIN -> cannotStart(Cast.notOwnerWords(ownerName), "not_owner")
+            Cast.NotOwnerRead.CLOSING -> Unit   // the notice's words stand
+            Cast.NotOwnerRead.NOTICE -> {
+                Log.w(OverlayRuntime.TAG, "stream not_owner read as the notice why=moving")
+                closeOnNotice(Cast.Notice("moved", Cast.movedWords(ownerName), null, false, 0.0))
+            }
+            Cast.NotOwnerRead.READ_FIRST -> {
+                Log.i(OverlayRuntime.TAG, "stream not_owner: the notice read first")
+                notOwnerPending.set(ownerName)
+                // a read in flight takes it at its end; if that read ended just now, a new one is started
+                if (!castWatchRead() && !castWatchBusy && !castWatchRead()) {
+                    notOwnerPending.getAndSet(null)?.let { cannotStart(Cast.notOwnerWords(it), "not_owner") }
+                }
+            }
+        }
+    }
+
+    /** One read of the cast status (closes on a notice); false = not started (no host, or a read in flight). */
+    private fun castWatchRead(): Boolean {
+        run {
             val host = intent.getStringExtra(EXTRA_COMPANION_HOST)?.trim().orEmpty()
-            if (host.isBlank() || castWatchBusy) return
+            if (host.isBlank() || castWatchBusy) return false
             castWatchBusy = true
             thread(start = true, isDaemon = true, name = "PrivyHub-Cast-Watch") {
                 try {
@@ -718,22 +853,126 @@ open class NativeStreamActivity :
                             n.optBoolean("resume", false), n.optDouble("age_s", 1e9))
                         val openMs = android.os.SystemClock.elapsedRealtime() - castOpenedAt
                         if (Cast.closesStream(notice) && Cast.noticeIsNew(notice, openMs)) {
-                            runOnUiThread {
-                                if (!isFinishing) {
-                                    android.widget.Toast.makeText(this@NativeStreamActivity, notice.text,
-                                        android.widget.Toast.LENGTH_LONG).show()
-                                    finish()
-                                }
-                            }
+                            closeOnNotice(notice)   // B375 / B378 (B383: the notice handed to the menu)
                         }
                     }
                 } catch (_: Exception) {
                     // the next read
                 } finally {
                     castWatchBusy = false
+                    // B384: a not_owner answer waited for this read: no notice closed the screen, so its own words
+                    notOwnerPending.getAndSet(null)?.let { name ->
+                        if (!castClosingOnNotice) cannotStart(Cast.notOwnerWords(name), "not_owner")
+                    }
                 }
             }
         }
+        return true
+    }
+
+    // ---- B369 / B370 (queue DB): a join's first frame, the warm join's faster gate, and its no-picture fall-back ----
+
+    private val castMove: String by lazy { intent.getStringExtra(EXTRA_CAST_MOVE).orEmpty() }
+    private val castOpenedNs = System.nanoTime()
+    @Volatile private var castStartAnsweredNs = 0L
+    private var castFirstFrameMarked = false
+    private var castNoPictureDone = false
+    /** This screen is the fresh start of a warm join that had no picture (B370): its own bound gives the game back. */
+    private val castFellBack: Boolean by lazy { Cast.fellBack(castMove) }
+    private val castWarmTickMs: Long by lazy { Cast.warmTickFromSystem() }
+    private val castFallBackOn: Boolean by lazy { Cast.warmFallBackFromSystem() }
+    /** B373 / B374 (queue DC): the join's stall ask and its bounds, cancelled for good at the resume. */
+    private val castJoinWatch: Cast.JoinWatch by lazy { Cast.JoinWatch(Cast.stallAskFromSystem()) }
+    /** B379 (queue DD): every ask lets the decoder give way (`debug.privyhub.ask_give_way=0`: queue DC's ask). */
+    private val castAskGiveWay: Boolean by lazy { Cast.askGiveWayFromSystem() }
+    /** B380 (queue DD): the join's look every 100 ms on its own tick (`debug.privyhub.join_look_ms=250`: the gate's). */
+    private val castJoinLookMs: Long by lazy { Cast.joinLookFromSystem() }
+    private val castJoinLookOwn: Boolean by lazy { Cast.joinLookOwnTick(castJoinLookMs, castWarmTickMs) }
+
+    /** B380: while the warm join's fast gate runs, the join is looked at every [castJoinLookMs] (not the gate's 250). */
+    private val castJoinLookTick = object : Runnable {
+        override fun run() {
+            if (isFinishing || !castFastGate) return
+            castJoinTick()
+            if (castFastGate) uiHandler.postDelayed(this, castJoinLookMs)
+        }
+    }
+    @Volatile private var castFastGate = false
+
+    /** B369: a warm join's gate on its own 250-ms tick (the 500-ms tick leaves the gate to it until the release). */
+    private val castFastGateTick = object : Runnable {
+        override fun run() {
+            if (isFinishing || !castFastGate) return
+            if (gameplayReleased || stabilizationFailed || recoveryActive) {
+                castFastGate = false
+                return
+            }
+            if (!castJoinLookOwn) castJoinTick()   // B380: else the join's own 100-ms look
+            updateStabilization(System.nanoTime())
+            if (castFastGate) uiHandler.postDelayed(this, castWarmTickMs)
+        }
+    }
+
+    /** On the gate's tick, a join's stream only: the first-frame mark, then the no-picture check (B370). */
+    private fun castJoinTick() {
+        if (castMove.isEmpty()) return
+        if (!castFirstFrameMarked) {
+            val at = decoder?.firstOutputAtNs() ?: 0L
+            if (at != 0L) {
+                castFirstFrameMarked = true
+                Log.i(OverlayRuntime.TAG, "switch mark first_frame ms_since_open=${(at - castOpenedNs) / 1_000_000L} " +
+                    "ms_since_answer=${if (castStartAnsweredNs > 0L) (at - castStartAnsweredNs) / 1_000_000L else -1L} " +
+                    "warm=$castStartWarm")
+            }
+        }
+        if (castNoPictureDone || castStartAnsweredNs == 0L || cannotStartSaid) return
+        val since = (System.nanoTime() - castStartAnsweredNs) / 1_000_000L
+        val age = decoder?.lastOutputAgeMs() ?: -1L
+        // B373 / B374: one look; a resumed join (the ready answered) or a ready in flight: nothing, for good
+        val look = castJoinWatch.look(System.nanoTime() / 1_000_000L, castStartWarm, castFellBack, gameplayReleased,
+            releaseRequestInFlight, since, age, castFirstFrameMarked)
+        if (look == Cast.JoinLook.ASK_KEYFRAME) { castStallAsk(since, age); return }
+        if (!castFallBackOn) return
+        when (look) {
+            Cast.JoinLook.WAIT, Cast.JoinLook.ASK_KEYFRAME -> Unit
+            Cast.JoinLook.FRESH_START -> {
+                castNoPictureDone = true
+                if (restartGuard != null && Cast.markFellBack(castMove)) {
+                    // the restart guard hands the open session to the next instance's start (guard_end=1): the hub
+                    // starts it fresh (the warm hold is spent), inside the same switch
+                    Log.w(OverlayRuntime.TAG, "switch warm join: no picture in $since ms (output_age_ms=$age); a fresh start")
+                    recreate()
+                } else {
+                    Log.w(OverlayRuntime.TAG, "switch warm join: no picture in $since ms; no restart guard, given back")
+                    cannotStart(Cast.NO_PICTURE_WORDS, "no_picture")
+                }
+            }
+            Cast.JoinLook.GIVE_BACK -> {
+                castNoPictureDone = true
+                Log.w(OverlayRuntime.TAG, "switch join: the fresh start had no picture in $since ms; given back")
+                cannotStart(Cast.NO_PICTURE_WORDS, "no_picture")
+            }
+        }
+    }
+
+    /**
+     * B373 (queue DC): a join's picture stopped after its first frame: the keyframe asked now (the resume watch's own
+     * request, earlier; the hub's encoder cannot make one on demand, so its next natural IDR follows, at most 250 ms
+     * away) and the decoder let give way at the parameter sets that come with it. The join's watch falls back only if
+     * no frame follows inside [Cast.STALL_ASK_BOUND_MS].
+     */
+    private fun castStallAsk(sinceAnswerMs: Long, ageMs: Long) {
+        val now = System.nanoTime() / 1_000_000L
+        val stoppedAt = if (ageMs >= 0L) now - ageMs else now
+        resumeKeyframe.set(KeyframeRequestPacket.encode(resumeKeyframeSeq++, 0L, 0L))
+        val watched = resumeWatch.onJoinStall(now, stoppedAt, decoder?.renderedFrameCount() ?: 0L, castAskGiveWay)
+        if (watched) {
+            playWatch.reset()
+            uiHandler.removeCallbacks(resumeWatchTick)
+            uiHandler.postDelayed(resumeWatchTick, ResumeWatch.TICK_MS)
+        }
+        Log.i(OverlayRuntime.TAG, "switch join stall: keyframe asked at once since_answer_ms=$sinceAnswerMs " +
+            "output_age_ms=$ageMs ask=${castJoinWatch.asks} decoder_may_give_way=$watched")
     }
 
     /**
@@ -771,6 +1010,7 @@ open class NativeStreamActivity :
     override fun onResume() {
         super.onResume()
         if (castWatchOn) { uiHandler.removeCallbacks(castWatchTick); uiHandler.postDelayed(castWatchTick, castWatchMs) }   // B333
+        if (castQuietOn) { uiHandler.removeCallbacks(castQuietTick); uiHandler.postDelayed(castQuietTick, Cast.QUIET_CHECK_MS) }   // B365
         if (sessionStarted) streamWifiLock?.acquire()
         // B326: the pad's motion unbuffered, only with debug.privyhub.pad_unbuffered=1 (false = today: nothing asked)
         if (padUnbuffered) padUnbufferedAsked = PadUnbuffered.apply(true, window.decorView, surfaceView)
@@ -782,6 +1022,9 @@ open class NativeStreamActivity :
 
     override fun onDestroy() {
         uiHandler.removeCallbacks(castWatchTick)   // B333 (never posted without the hub's casts)
+        uiHandler.removeCallbacks(castQuietTick)   // B365
+        uiHandler.removeCallbacks(castFastGateTick)   // B369
+        uiHandler.removeCallbacks(castJoinLookTick)   // B380
         uiHandler.removeCallbacks(
             metricsTick
         )
@@ -1122,6 +1365,22 @@ open class NativeStreamActivity :
                 // B363: the hub's own word that this stream was re-aimed, not started (absent: false, today's gate)
                 castStartWarm = Cast.startWasWarm(if (json.has("warm")) json.optBoolean("warm", false) else null)
                 if (castStartWarm) Log.i(OverlayRuntime.TAG, "switch warm start: the join's gate at ${Cast.READY_TICKS_WARM} ticks")
+                castStartAnsweredNs = System.nanoTime()   // B370: a join's no-picture bound counts from here
+                // B369: a warm join's gate on its own faster tick (debug.privyhub.warm_tick_ms=500 puts it back)
+                if (Cast.fastGateOn(castStartWarm, castJoinGate, recoveryActive, castWarmTickMs)) {
+                    Log.i(OverlayRuntime.TAG, "switch warm start: the gate ticks every $castWarmTickMs ms")
+                    runOnUiThread {
+                        if (!isFinishing) {
+                            castFastGate = true
+                            uiHandler.removeCallbacks(castFastGateTick)
+                            uiHandler.post(castFastGateTick)
+                            if (castJoinLookOwn) {   // B380
+                                uiHandler.removeCallbacks(castJoinLookTick)
+                                uiHandler.post(castJoinLookTick)
+                            }
+                        }
+                    }
+                }
 
                 // B22: the host's fast restart, armed only by its key at a guarded start (null = today)
                 if (restart != null) {
@@ -1521,7 +1780,7 @@ open class NativeStreamActivity :
         sessionStarted = false
 
         stopLocalPipeline()
-        StreamTeardown.localDone(teardownToken)   // B323
+        if (!pipelineStopOffMain) StreamTeardown.localDone(teardownToken)   // B323 (B378: else its thread marks it)
 
         val host =
             intent.getStringExtra(
@@ -3914,6 +4173,11 @@ open class NativeStreamActivity :
         ) {
             return
         }
+        if (castMove.isNotEmpty()) {   // B369: picture → resumed, as the app sees it (a join's stream only)
+            val first = decoder?.firstOutputAtNs() ?: 0L
+            Log.i(OverlayRuntime.TAG, "switch mark ready_sent ms_since_open=${(System.nanoTime() - castOpenedNs) / 1_000_000L} " +
+                "ms_since_first_frame=${if (first != 0L) (System.nanoTime() - first) / 1_000_000L else -1L}")
+        }
 
         val host =
             intent.getStringExtra(
@@ -3961,7 +4225,7 @@ open class NativeStreamActivity :
 
                 // B356: a ready answered not_owner closes this screen with words at once (before: retried, 22 s)
                 if (Cast.notOwnerAnswer(json.optString("ignored", ""))) {
-                    cannotStart(Cast.notOwnerWords(json.optString("owner_name", "")), "not_owner")
+                    notOwnerSaid(json.optString("owner_name", ""), Cast.answerSaysMoving(json.opt("moving")))   // B384
                     return@thread
                 }
 
@@ -3980,6 +4244,12 @@ open class NativeStreamActivity :
                 if (restartFast?.takeAudio() == true) audioReceiver?.start()
 
                 runOnUiThread {
+                    // B374 (queue DC): the join resumed here: every fall-back and give-back bound of it cancelled
+                    if (castMove.isNotEmpty()) {
+                        castJoinWatch.onResumed()
+                        castNoPictureDone = true
+                        Log.i(OverlayRuntime.TAG, "switch join resumed: its bounds cancelled")
+                    }
                     releaseRequestInFlight =
                         false
                     gameplayReleased =
@@ -4032,6 +4302,8 @@ open class NativeStreamActivity :
         ) {
             return
         }
+        // B375 (queue DC): the game moved (its notice read): the screen is closing; nothing drawn over it, nothing sent
+        if (!Cast.desyncCheckOn(castClosingOnNotice)) return
 
         val rtp =
             receiver?.snapshot()
@@ -4231,7 +4503,7 @@ open class NativeStreamActivity :
         try {
             val json = JSONObject(answer)
             if (Cast.notOwnerAnswer(json.optString("ignored", ""))) {
-                cannotStart(Cast.notOwnerWords(json.optString("owner_name", "")), "not_owner")
+                notOwnerSaid(json.optString("owner_name", ""), Cast.answerSaysMoving(json.opt("moving")))   // B384
             }
         } catch (_: Exception) {
             // not an answer this reads
@@ -4545,9 +4817,13 @@ open class NativeStreamActivity :
             nowNs
         )
 
-        updateStabilization(
-            nowNs
-        )
+        // B369: a warm join's gate runs on its own faster tick until the release (absent / any other stream: here)
+        if (!castFastGate) {
+            castJoinTick()   // B369 / B370: a join's first-frame mark and no-picture check (nothing for other streams)
+            updateStabilization(
+                nowNs
+            )
+        }
 
         statusView.text =
             buildString {
@@ -5160,9 +5436,34 @@ open class NativeStreamActivity :
         }
     }
 
+    /** B385 (queue DE): `debug.privyhub.one_rebuild=0` = each parameter set after an ask may rebuild at once. */
+    private val oneRebuild: Boolean by lazy { Cast.oneRebuildFromSystem() }
+    private var replacedDecoder: AvcLowLatencyDecoder? = null   // B385: given way, its release not yet seen; heldDecoderLock
+    private var giveWayBuiltAtMs = -1L                          // B385: the current decoder built by a give-way; same lock
+    private var rebuildsWaited = 0L                             // B385: parameter sets that waited; same lock
+
     /** B32: the receiver's parameter sets, with the hold: a decoder only on a live surface. */
     private fun buildHeldDecoder(sps: ByteArray, pps: ByteArray) {
         synchronized(heldDecoderLock) {
+            val nowMs = System.nanoTime() / 1_000_000L
+            var gaveWay = false
+            // B385: the decoder a give-way replaced is released now: the build that follows is that give-way's
+            replacedDecoder?.let { if (it.released) { replacedDecoder = null; gaveWay = true } }
+            // B385: a rebuild begins only after the decoder it replaces is released, and the next of one ask only after
+            // this one's first output or [Cast.REBUILD_SPACING_MS]; the parameter sets that wait change nothing
+            val wait = Cast.rebuildNow(
+                oneRebuild, replacedDecoder == null,
+                if (decoder != null && giveWayBuiltAtMs >= 0L) nowMs - giveWayBuiltAtMs else -1L,
+                decoder?.renderedFrameCount() ?: 0L
+            )
+            if (wait != Cast.Rebuild.GO && (decoder != null || wait == Cast.Rebuild.WAIT_RELEASE)) {
+                awayKeyframe.onParameterSets(sps, pps)
+                if (rebuildsWaited++ % 30L == 0L) {
+                    Log.i(OverlayRuntime.TAG, "decoder rebuild waits why=${wait.name.lowercase()} " +
+                        "codecs_alive=${StreamTeardown.liveCodecs()}")
+                }
+                return
+            }
             decoder?.let { d ->
                 // B307: after a return, a decoder that has not picked up gives way to the hub's next parameter sets
                 // (its restart's keyframe follows them; 12-03: one showed 3-4 frames and no more while frames kept
@@ -5172,6 +5473,19 @@ open class NativeStreamActivity :
                 if (!resumeWatch.mayGiveWay(System.nanoTime() / 1_000_000L, decoderBuiltAtMs, d.renderedFrameCount())) return
                 decoder = null; decoderFromKept = false; noteDecoderClosed(d); d.close()   // B321: its counts kept
                 resumeRebase.set(true)
+                gaveWay = true
+                if (oneRebuild) {
+                    // B385: counted from the new decoder at once (not at the watch's next tick), so a decoder that
+                    // shows a frame is not taken for the stopped one; and not built while the old one is alive
+                    synchronized(resumeWatch) { resumeWatch.rebase(0L) }
+                    if (!d.released) {
+                        replacedDecoder = d
+                        Log.w(OverlayRuntime.TAG, "decoder rebuild waits for the release " +
+                            "codecs_alive=${StreamTeardown.liveCodecs()}")
+                        awayKeyframe.onParameterSets(sps, pps)
+                        return
+                    }
+                }
             }
             awayKeyframe.onParameterSets(sps, pps)   // B307: kept for a return before the next ones
             val target = heldSurface ?: return
@@ -5197,6 +5511,11 @@ open class NativeStreamActivity :
                     }
                 surfaceHold?.onDecoderBuilt()
                 decoderBuiltAtMs = System.nanoTime() / 1_000_000L   // B319
+                giveWayBuiltAtMs = if (gaveWay) decoderBuiltAtMs else -1L   // B385
+                if (gaveWay) {
+                    Log.i(OverlayRuntime.TAG, "decoder rebuild resets=${resumeWatch.decoderResets} " +
+                        "codecs_alive=${StreamTeardown.liveCodecs()} one_at_a_time=$oneRebuild")
+                }
             } catch (error: Exception) {
                 runOnUiThread {
                     statusView.text =

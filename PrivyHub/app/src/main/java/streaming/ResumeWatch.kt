@@ -97,6 +97,7 @@ class ResumeWatch(
     val inRun: Boolean get() = armedFlag && running
 
     private fun enterStopped(atMs: Long, renderedNow: Long) {
+        giveWayAfterMs = GIVE_WAY_AFTER_MS   // B373: only a join's stall ask shortens it, after this
         running = false
         stopped = true; stoppedAtMs = atMs; stoppedFrames = renderedNow
         armedAtMs = atMs; armedFlag = true
@@ -115,6 +116,30 @@ class ResumeWatch(
         enterStopped(minOf(stoppedAt, nowMs), renderedNow)
     }
 
+    /**
+     * B373 (queue DC): a join's picture stopped after its first frame and the keyframe was asked at once (the caller
+     * sent it): watched as [onStuckInPlay], but the decoder that showed it may give way at the hub's very next
+     * parameter sets (no 1.5-s wait) and the watch asks nothing more itself. False = the watch was already up (its own
+     * rules stand). Before queue DC this case waited for the play watch's 2 s and then the 1.5 s.
+     */
+    fun onJoinStall(nowMs: Long, stoppedAt: Long, renderedNow: Long, everyAsk: Boolean = false): Boolean {
+        // B379 (queue DD, [everyAsk]): the watch still up (the 5-s run after the first ask's picture, or a stop whose
+        // frame count is stale) no longer refuses: the stop is taken again from this stall, so the decoder may give way
+        // at the next parameter sets. What stops a rebuild loop stands: [MAX_GIVE_WAY] give-ways an ask, and the join's
+        // own [Cast.STALL_ASKS_MAX] asks (so 6 rebuilds at most), each ask's bound ending in one fresh start a switch.
+        if (armedFlag && !everyAsk) return false
+        giveWays = 0
+        joinStalls++
+        enterStopped(minOf(stoppedAt, nowMs), renderedNow)
+        giveWayAfterMs = 0L
+        asked = true
+        return true
+    }
+
+    var joinStalls = 0L; private set
+    /** The give-way wait of the stop being watched: [GIVE_WAY_AFTER_MS], or 0 after a join's stall ask (B373). */
+    private var giveWayAfterMs = GIVE_WAY_AFTER_MS
+
     private var giveWays = 0
 
     /**
@@ -127,7 +152,7 @@ class ResumeWatch(
         if (!armedFlag || running) return false
         // B330: a picture that stopped: the decoder that showed it gives way once it has shown nothing more for
         // the same 1.5 s (before B330 only a decoder that had shown nothing at all)
-        val stuckSince = stopped && rendered <= stoppedFrames && nowMs - stoppedAtMs >= GIVE_WAY_AFTER_MS
+        val stuckSince = stopped && rendered <= stoppedFrames && nowMs - stoppedAtMs >= giveWayAfterMs
         if (!stuckSince) {
             if (rendered > 0L) return false
             if (builtAtMs < 0L || nowMs - builtAtMs < GIVE_WAY_AFTER_MS) return false

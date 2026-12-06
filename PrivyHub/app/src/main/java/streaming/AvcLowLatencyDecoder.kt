@@ -648,6 +648,11 @@ class AvcLowLatencyDecoder(
         null
     }
 
+    /** B385: this decoder's own release has finished (its worker's stop and release ran). */
+    @Volatile
+    var released = false
+        private set
+
     fun close() {
         running = false
         worker.interrupt()
@@ -795,6 +800,7 @@ class AvcLowLatencyDecoder(
             } catch (_: Exception) {
             }
             StreamTeardown.codecReleased()   // B323: only now is this decoder gone
+            released = true   // B385
         }
     }
 

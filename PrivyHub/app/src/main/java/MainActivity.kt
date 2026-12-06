@@ -17133,6 +17133,9 @@ private fun requestGameStateAction(
 
         super.onResume()
 
+        // B383 (queue DE): a close on a notice handed its notice: the bar from it on this first frame
+        Cast.takeHandedNotice(android.os.SystemClock.uptimeMillis())?.let { castOnHandedNotice(it) }
+
         castApply(castMenu.onResume())   // B340: the listener at once when the hub's last word was `cast`
         castStreamOpen.menuBack()   // B352: the stream screen closed (or never came): the next open may go
         if (castJoin.joining) castJoin.settled()   // B352: the join's stream screen came and went
@@ -17302,9 +17305,13 @@ private fun requestGameStateAction(
             // B351: the owner word every second tick (with the switch only)
             val now = android.os.SystemClock.uptimeMillis()
             if (Cast.ownerReadDue(castSwitch, castMenu.running, now - castOwnerReadAtMs, castInflight)) castOwnerRead()
-            castHandler.postDelayed(this, Cast.POLL_MS)
+            // B375 (queue DC): every 250 ms while this device may be told its game moved (switch in flight only)
+            castHandler.postDelayed(this, Cast.menuPollMs(castOwnerPollOn, castInflight, castOwnedHere, castMovingAwayTo))
         }
     }
+
+    /** B375: `debug.privyhub.owner_poll=0` = the 1-s poll always (read once). */
+    private val castOwnerPollOn: Boolean by lazy { Cast.ownerPollFromSystem() }
 
 
     private fun castPollOnce() {
@@ -17420,6 +17427,32 @@ private fun requestGameStateAction(
         } else {
             android.widget.Toast.makeText(this, n.text, android.widget.Toast.LENGTH_LONG).show()
         }
+    }
+
+    /**
+     * B383 (queue DE): the stream screen closed on this notice and handed it over: the bar is drawn from it now, before
+     * the menu's first frame (the stream screen already showed its words, so no second toast, and the poll's read of
+     * the same notice shows nothing more). The owner read now and the banner's own read at 350 ms confirm it, and draw
+     * the bar again from the hub's word if it disagrees.
+     */
+    private fun castOnHandedNotice(n: Cast.Notice) {
+        castShownNotice = Cast.noticeKey(n)
+        statusText.text = n.text
+        val bar = Cast.handedBar(castSwitch, n)
+        when (bar) {
+            Cast.HandedBar.MOVED -> {
+                castMovedTo = Cast.movedToName(n)
+                castMovedAtMs = android.os.SystemClock.uptimeMillis() - (n.ageS * 1000.0).toLong()
+                castLastStatus?.let { last ->
+                    castReadOffer(last)
+                    castRedrawBar(last)
+                }
+            }
+            Cast.HandedBar.ENDED -> clearGameSessionBanner()
+            Cast.HandedBar.NONE -> Unit
+        }
+        Log.i(TAG, "switch bar from the handed notice: ${bar.name.lowercase()} last_status=${castLastStatus != null}")
+        if (castSwitch) castOwnerRead(force = true)
     }
 
     private fun castAnswer(request: String, answer: String, text: String = "") {

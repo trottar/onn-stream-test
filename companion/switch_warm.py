@@ -39,12 +39,151 @@ and B32's splice is not on (PRIVYHUB_STEP_IN_PLACE); or the rate is a sized rung
 from __future__ import annotations
 
 import os
+import sys
 import threading
 import time
 from typing import Any, Callable, Mapping
 
 FLAG_ENV = "PRIVYHUB_SWITCH_WARM"
 HOLD_S = 50.0          # the move's 45-s bound and a margin: an unclaimed hold ends
+GATE_MAX_S = 3.0       # B370: a re-aimed video's gate opens on any packet after this (never a stream left dark)
+LAN_LEVELS = (5000, 5500, 6000, 7000)     # the probe's validated list, if the probe cannot be read
+
+
+# ---- B370: a re-aimed stream begins as a fresh one does, at a keyframe --------------------------------------------
+
+def starts_keyframe(packet: bytes) -> bool:
+    """An RTP H.264 packet that begins an access unit a decoder can start from: an SPS (7) or an IDR slice (5), alone,
+    first in a STAP-A (24), or the start of an FU-A (28). Anything unreadable: False."""
+    try:
+        if len(packet) < 13 or (packet[0] >> 6) != 2:
+            return False
+        off = 12 + 4 * (packet[0] & 0x0F)
+        if packet[0] & 0x10:                                 # a header extension
+            off += 4 + 4 * int.from_bytes(packet[off + 2:off + 4], "big")
+        if len(packet) <= off:
+            return False
+        nal = packet[off] & 0x1F
+        if nal in (5, 7):
+            return True
+        if nal == 24 and len(packet) > off + 3:
+            return (packet[off + 3] & 0x1F) in (5, 7)
+        if nal == 28 and len(packet) > off + 1:
+            return bool(packet[off + 1] & 0x80) and (packet[off + 1] & 0x1F) in (5, 7)
+    except Exception:
+        return False
+    return False
+
+
+class KeyframeGate:
+    """The relay's destination set only at a packet a decoder can start from (B370), and, on a step down, only after
+    the floor's encoder is spliced in (B367: the device never sees the higher rate). Until then nothing is sent (the
+    relay's destination stays None, as in the hold). At the gate: the FEC group, the pace queue and the shown-pace
+    frame begin there, as at a fresh start. Installed on the relay instance's parser (the one per-packet call before
+    the send); removed at its own opening."""
+
+    def __init__(self, relay: Any, target: tuple[str, int], splice: Any = None,
+                 clock: Callable[[], float] = time.monotonic, max_s: float = GATE_MAX_S) -> None:
+        self.relay, self.target, self._clock, self.max_s = relay, target, clock, max_s
+        self.need: tuple[Any, int] | None = None
+        if splice is not None:
+            self.need = (splice, int(splice.status().get("splices", 0)))
+        self.armed_at = clock()
+        self.opened_at: float | None = None
+        self.opened_by = ""
+        self.dropped = 0
+        self._real_parse = type(relay)._parse_simple_rtp
+
+    def install(self) -> None:
+        self.relay._parse_simple_rtp = self.parse
+
+    def no_splice(self) -> None:
+        """The floor's step ended without a splice (failed, or today's restart): the next keyframe, whatever its rate."""
+        self.need = None
+
+    def held_ms(self) -> int | None:
+        return None if self.opened_at is None else int((self.opened_at - self.armed_at) * 1000)
+
+    def parse(self, packet: bytes) -> Any:
+        parsed = self._real_parse(packet)
+        if self.opened_at is None:
+            why = self._admits(packet)
+            if why:
+                self._open(why)
+            else:
+                self.dropped += 1
+        return parsed
+
+    def _admits(self, packet: bytes) -> str:
+        if self._clock() - self.armed_at >= self.max_s:
+            return "bound"
+        if self.need is not None:
+            splice, before = self.need
+            if int(getattr(splice, "splices", 0)) <= before:
+                return ""
+        return "keyframe" if starts_keyframe(packet) else ""
+
+    def _open(self, why: str) -> None:
+        relay = self.relay
+        with relay._lock:
+            relay._client = self.target
+            relay._group = []
+            relay._group_timestamp = None
+            relay._pending = []
+            relay._pending_first_ns = 0
+            relay._pace_queue.clear()
+            if getattr(relay, "_send_pace", None) is not None:
+                relay._send_pace_ts = None
+        self.opened_at = self._clock()
+        self.opened_by = why
+        try:
+            del relay._parse_simple_rtp                     # the class's parser again
+        except AttributeError:
+            pass
+
+
+class _LevelsProbe:
+    """B368: B32's probe with the second device's own path's levels (and the level the stream is on now), so the step
+    from one path's ladder to the other's is not refused for the other path's rate. Everything else is the probe's."""
+
+    def __init__(self, levels: tuple[int, ...]) -> None:
+        from diagnostics import c3_linux_actuator_probe as probe   # noqa: PLC0415
+        self._probe = probe
+        self.LINUX_VALIDATED_ADAPTIVE_BITRATES_KBPS = tuple(levels)
+        self.REMOTE_LADDER = None
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._probe, name)
+
+
+def path_levels(client_ip: Any) -> tuple[int, ...]:
+    """The levels the second device's own path accepts, by its address (as G5-S3 and G8-S2 class it): a LAN path the
+    probe's validated list (5000-7000); a remote (overlay) path, with PRIVYHUB_REMOTE_LADDER, the same and 4000."""
+    try:
+        from diagnostics.c3_linux_actuator_probe import LINUX_VALIDATED_ADAPTIVE_BITRATES_KBPS as lan  # noqa: PLC0415
+        levels = tuple(int(k) for k in lan)
+    except Exception:
+        levels = LAN_LEVELS
+    live = sys.modules.get("adaptive_bitrate_live")
+    if live is not None and getattr(live, "REMOTE_LADDER", None) is not None:
+        try:
+            import remote_ladder as rl          # noqa: PLC0415
+            if rl.routing_evidence_of(client_ip) == rl.EVIDENCE_OVERLAY:
+                levels = (rl.REMOTE_RUNG_KBPS,) + levels
+        except Exception:
+            pass
+    return tuple(sorted(set(levels)))
+
+
+def target_kbps(current: int, floor: int, levels: tuple[int, ...]) -> int:
+    """B368: the level a warm join's stream goes to — a level of the second device's path, at or below its floor, and
+    no higher than the stream is now (start low and climb): the highest such level; if none is that low, the path's
+    lowest. `current` itself when it is already one."""
+    if not levels:
+        return current
+    cap = min(int(current), int(floor)) if floor else int(current)
+    below = [k for k in levels if k <= cap]
+    return max(below) if below else min(levels)
 
 
 def enabled(environ: Mapping[str, str] | None = None) -> bool:
@@ -65,6 +204,9 @@ class Warm:
         self._lock = threading.Lock()
         self.held: dict[str, Any] | None = None
         self._timer: Any = None
+        self.levels = path_levels         # tests: a stand-in for the second device's path's levels
+        self._stepping: dict[str, Any] | None = None     # B367: the start's answer, while its step down holds the lock
+        self._after_resume: tuple[Any, ...] | None = None  # B367: a step up, run once the game resumed
 
     def _row(self, step: str, **fields: Any) -> None:
         try:
@@ -197,47 +339,88 @@ class Warm:
                 return "sized_rung"
         except Exception:
             pass
-        if current != floor and getattr(ns, "STEP_IN_PLACE", None) is None:
+        if (target_kbps(current, floor, self.levels(client_ip)) != current
+                and getattr(ns, "STEP_IN_PLACE", None) is None):
             return "rate_needs_a_restart"
         return None
 
     def start(self, stream: Any, client_ip: str, port: int, pid: Any,
               fresh: Callable[[], dict[str, Any]]) -> dict[str, Any]:
-        """The stream re-aimed at `client_ip` (warm), or today's fresh start (with a row saying why)."""
+        """The stream re-aimed at `client_ip` (warm), or today's fresh start (with a row saying why).
+
+        B367: the start is answered before any step takes the stream's lock. A step down (the stream above the second
+        device's floor) runs beside, and the video is held until the floor's encoder is spliced in, so the device's
+        first packet is the floor's keyframe (never the higher rate); a step up (the stream below its path's levels,
+        e.g. the remote path's 4000 joined on a LAN) runs after the game resumed. B370: the video starts at a keyframe.
+        """
         held = self.take()
+        with self._lock:
+            self._after_resume = None
         if held is None:
             return fresh()
         t0 = time.monotonic()
+        gate = None
+        current = floor = target = 0
+        levels: tuple[int, ...] = ()
         try:
             with stream._lock:
                 why = self._cannot_reaim(stream, held, client_ip, pid)
                 if why is None:
-                    self._reaim_locked(stream, client_ip, int(port))
+                    current = int(getattr(stream, "_active_bitrate_kbps", 0) or 0)
+                    floor = self.floor_kbps(stream, client_ip)
+                    levels = self.levels(client_ip)
+                    target = target_kbps(current, floor, levels)
+                    gate = self._reaim_locked(stream, client_ip, int(port), down=target < current)
         except Exception as exc:
             why = "reaim_failed:" + type(exc).__name__
         if why is not None:
             self._row("warm_start", warm=False, why=why)
             return fresh()                              # today's start: its _stop_locked ends the held stream first
         reaim_ms = int((time.monotonic() - t0) * 1000)
-        current = int(getattr(stream, "_active_bitrate_kbps", 0) or 0)
-        floor = self.floor_kbps(stream, client_ip)
-        step = "none" if current == floor else "splice"
-        if step == "splice":
-            self._beside(lambda: self._to_floor(stream, floor, current))
-        self._row("warm_start", warm=True, reaim_ms=reaim_ms, rate_kbps=current, floor_kbps=floor, floor_step=step)
-        payload = stream.status()
+        payload = stream.status()                       # B367: before any step takes the stream's lock
         payload["warm"] = True
         payload["bootstrap"] = "in_band_h264_parameter_sets"
         payload["fec_enabled"] = True
         payload["fec_group_size"] = getattr(stream, "FEC_GROUP_SIZE", None)
         payload["source_bitrate_kbps"] = getattr(stream, "BITRATE_KBPS", None)
+        step = "none" if target == current else ("down_held" if target < current else "up_after_resume")
+        self._row("warm_start", warm=True, reaim_ms=reaim_ms, rate_kbps=current, floor_kbps=floor,
+                  target_kbps=target, floor_step=step, levels=list(levels))
+        if step == "down_held":
+            with self._lock:
+                self._stepping = dict(payload)
+            self._beside(lambda: self._to_floor(stream, target, current, levels, gate))
+        elif step == "up_after_resume":
+            with self._lock:
+                self._after_resume = (stream, target, current, levels)
         return payload
 
-    def _reaim_locked(self, stream: Any, client_ip: str, port: int) -> None:
-        """Under the stream's lock: video, then sound, then pads, at the second device."""
+    def stepping_status(self) -> dict[str, Any] | None:
+        """B367: while a warm join's step down holds the stream's lock, the second device's ready reads the start's
+        answer instead of waiting for the lock (up to the splice and B32's 0.75-s check). None = read the stream."""
+        with self._lock:
+            return dict(self._stepping) if self._stepping is not None else None
+
+    def resumed(self) -> None:
+        """B367: the second device's game resumed — a step up waiting for it runs now, beside."""
+        with self._lock:
+            pending, self._after_resume = self._after_resume, None
+        if pending is not None:
+            stream, target, current, levels = pending
+            self._beside(lambda: self._to_floor(stream, target, current, levels, None))
+
+    def _reaim_locked(self, stream: Any, client_ip: str, port: int, down: bool = False) -> KeyframeGate:
+        """Under the stream's lock: video, then sound, then pads, at the second device. The video's destination is set
+        by the gate (B370: at the next keyframe; on a step down, the floor's, B367)."""
         relay = stream._fec_relay
+        splice = None
+        if down:
+            sip = getattr(self._ns(), "STEP_IN_PLACE", None)
+            if sip is not None and hasattr(sip, "install"):
+                splice = sip.install(relay, fps=int(getattr(stream, "FPS", 60) or 60))
+        gate = KeyframeGate(relay, (client_ip, port), splice=splice, clock=self._clock)
         with relay._lock:
-            relay._client = (client_ip, port)
+            relay._client = None                          # until the gate (held since the switch)
             relay._configure_scheme(client_ip)
             relay._group = []
             relay._group_timestamp = None
@@ -256,18 +439,43 @@ class Warm:
         audio._warm_target = (client_ip, int(stream.AUDIO_PORT))
         audio._client_ip = client_ip
         audio._client_port = int(stream.AUDIO_PORT)
+        audio._warm_restart = True                       # B370: its sequence and timestamp begin at (0, 0)
         audio._warm_held = False                         # the sound goes to the second device from this tick
         pads = stream._session_io.controller.reaim(client_ip=client_ip, port=stream.INPUT_PORT)
         if pads is None:                                 # not running: today's pads (four new, the 0.35-s wait)
             stream._session_io.ensure_controller(client_ip=client_ip, input_port=stream.INPUT_PORT)
+        gate.install()
+        return gate
 
-    def _to_floor(self, stream: Any, floor: int, current: int) -> None:
+    def _step(self, stream: Any, target: int, current: int, levels: tuple[int, ...]) -> Any:
+        """B368: B32's step with the second device's path's levels (and the current one) as the accepted list, under
+        the stream's lock as the ladder's own step is. Without B32's module (a stand-in): the ladder's actuator."""
+        sip = getattr(self._ns(), "STEP_IN_PLACE", None)
+        if sip is None or not hasattr(sip, "run_in_place_transition"):
+            return stream.adaptive_level_transition(target)
+        probe = _LevelsProbe(tuple(sorted(set(levels) | {int(current)})))
+        with stream._lock:
+            return sip.run_in_place_transition(stream, target, probe=probe)
+
+    def _to_floor(self, stream: Any, floor: int, current: int, levels: tuple[int, ...] = (),
+                  gate: KeyframeGate | None = None) -> None:
         t0 = time.monotonic()
         try:
-            out = stream.adaptive_level_transition(floor)
+            out = self._step(stream, floor, current, levels)
             video = out.get("video", {}) if isinstance(out, dict) else {}
             self._row("warm_floor", ok=True, from_kbps=current, to_kbps=floor, in_place=video.get("in_place"),
-                      ms=int((time.monotonic() - t0) * 1000))
+                      ms=int((time.monotonic() - t0) * 1000), **self._gate_fields(gate))
         except Exception as exc:
             self._row("warm_floor", ok=False, from_kbps=current, to_kbps=floor, why=type(exc).__name__,
-                      ms=int((time.monotonic() - t0) * 1000))
+                      ms=int((time.monotonic() - t0) * 1000), **self._gate_fields(gate))
+        finally:
+            if gate is not None and gate.opened_at is None:
+                gate.no_splice()                         # no splice came: the next keyframe, at the rate it is
+            with self._lock:
+                self._stepping = None
+
+    @staticmethod
+    def _gate_fields(gate: KeyframeGate | None) -> dict[str, Any]:
+        if gate is None:
+            return {}
+        return {"video_held_ms": gate.held_ms(), "video_gate": gate.opened_by or "waiting"}

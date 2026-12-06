@@ -15,8 +15,13 @@ set). **Absent = tonight's hub byte for byte**: nothing imported, no call change
   device a move or switch is going to is the owner's stand-in for these (its stream starts before it owns the game).
   The stream's start / stop stay with B332's guard; a launch stays with B332's question.
 - **Targets with reasons.** `cast-targets?all=1`: every paired device the hub has seen, any class — those that can
-  take a game, and the others with the reason in words: not open, its setting off, its PrivyHub needs updating (its
-  polls do not say `sw=1`), playing a game.
+  take a game, and the others with the reason in words: not open, its setting off, playing a game.
+- **B372 (queue DC): a cast-only device is a target.** A device whose app knows casts but not the switch (its polls
+  do not say `sw=1`) takes Play on and Move to as on 12-04: it is listed among the targets (`switch: 0`; a
+  switch-aware one `switch: 1`). Before, it was listed only as "its PrivyHub needs updating", and the switch-aware
+  phone, which asks only this list, could not cast to the TV box. "Needs updating" is now said only where the switch
+  itself is needed: Switch here pressed on a device whose last poll did not say `sw=1` is refused in words, nothing
+  paused. A fix of this kept line's own fault, in its own code: it takes effect at the companion's next restart.
 - **Rows.** `switch` rows in the recovery log: classes and the names their users gave the devices; never an address,
   title or game id.
 """
@@ -48,6 +53,10 @@ OWNER_ONLY = frozenset({
 })
 # The stream's own reports: from a device that neither owns the game nor is receiving it, ignored (a row)
 SILENT_FROM_OTHERS = frozenset({"native-stream-heartbeat", "native-stream-desync", "native-stream-ready"})
+
+# B372: said only where the switch itself is needed (Switch here into a device whose app knows casts, not the switch)
+NEEDS_UPDATE_WORDS = ("This device's PrivyHub needs updating to use Switch here. "
+                      "Play on and Move to still work with it.")
 
 REASON_WORDS = {
     "not_open": "{name} — open PrivyHub on it",
@@ -300,6 +309,14 @@ class Switch:
             if out.get("ok") and out.get("move") in self.b._requests:
                 self.kept[out["move"]] = self.b._requests[out["move"]]
             return out
+        # B366 (PRIVYHUB_SWITCH_INFLIGHT only): "Move it here" — a launch of the running game with take_over=1 from a
+        # paired device that does not own it — is a switch: the moving word and the notice first, the warm hold, the
+        # join in the same answer, the switch's rows. Before, it was the old launch path (the stream's slow stop, new
+        # pads; the owner word the bar follows changed only after its 2-2.5 s). Another game: the question, as before.
+        if (self.inflight and action == "launch" and q("take_over") == "1" and join is not None
+                and self._takes_over(caller, q("id"), live)):
+            return self.take_over(caller, live(), pause_keep_and_stop, pause_and_stop=pause_and_stop, keep=keep,
+                                  join=join)
         if self.inflight and action in ("native-stream-start", "native-stream-stop", "launch", "stop",
                                         *SILENT_FROM_OTHERS):
             if action == "stop":
@@ -360,10 +377,62 @@ class Switch:
                 self._row("switch_one_call", request=rid, ok=False, ms=int((time.monotonic() - t0) * 1000))
         return out
 
+    # ---- B366: the take-over of the same game is a switch --------------------------------------------------------
+
+    def _takes_over(self, caller: Any, game_id: str, live: Callable[[], dict[str, Any] | None]) -> bool:
+        """The same game, running, owned by another device, and no move already going to the caller (a move's own
+        launch is its join, B336)."""
+        if not caller.paired or not game_id:
+            return False
+        with self.b._lock:
+            self.b._expire()
+            owner = self.b.owner
+            if owner is None or owner.client_id == caller.client_id:
+                return False
+            if self.b._pending_for(caller.client_id, "move") is not None:
+                return False
+        cur = live() or {}
+        return str(cur.get("game_id") or "") == game_id
+
+    def take_over(self, caller: Any, live: dict[str, Any] | None,
+                  pause_keep_and_stop: Callable[[], Any],
+                  pause_and_stop: Callable[[], Any] | None = None,
+                  keep: Callable[[], Any] | None = None,
+                  join: Callable[[Any, str], dict[str, Any]] | None = None) -> dict[str, Any]:
+        """The launch's answer: the switch, then the join (always in this call: it is the launch's answer). A join
+        that fails gives the game back to the first device at once, with words and RESUME."""
+        t_in = time.monotonic()
+        out = self._switch(caller, live, pause_keep_and_stop, pause_and_stop, keep, t_in, by="take_over")
+        if not out.get("ok") or not out.get("move") or join is None:
+            return out
+        rid = str(out["move"])
+        t0 = time.monotonic()
+        try:
+            joined = join(caller, str(out.get("game_id") or ""))
+        except Exception as exc:
+            self._row("switch_one_call", request=rid, ok=False, by="take_over",
+                      ms=int((time.monotonic() - t0) * 1000))
+            with self.b._lock:
+                req = self.b._requests.get(rid)
+                if req is not None and req.closed_at is None:
+                    words = f"{req.to_name or 'The other device'} didn't start it. The game is paused here."
+                    self.b._close(req, "failed", words)
+                    self.b._notice(req.from_id, "move_failed", words, req.id, resume=True)
+            raise RuntimeError(str(exc)) from exc
+        with self.b._lock:
+            self.joined.add(rid)
+        parts, self.join_parts = self.join_parts, {}
+        self._row("switch_one_call", request=rid, ok=True, by="take_over",
+                  ms=int((time.monotonic() - t0) * 1000), **parts)
+        answer = dict(joined)
+        answer.update({"switch": rid, "move": rid, "take_over": "switch"})
+        return answer
+
     def _switch(self, caller: Any, live: dict[str, Any] | None,
                 pause_keep_and_stop: Callable[[], Any],
                 pause_and_stop: Callable[[], Any] | None,
-                keep: Callable[[], Any] | None, t_in: float | None = None) -> dict[str, Any]:
+                keep: Callable[[], Any] | None, t_in: float | None = None,
+                by: str | None = None) -> dict[str, Any]:
         b = self.b
         with b._lock:
             if not caller.paired:
@@ -373,6 +442,8 @@ class Switch:
             owner = b.owner
             base = dict(from_class=owner.cls if owner else "unknown", from_name=owner.name if owner else "",
                         to_class=b._cls(caller.client_id), to_name=caller.name)
+            if by:                                               # B366: a take-over's rows say so
+                base["by"] = by
 
             def refuse(reason: str, text: str) -> dict[str, Any]:
                 self._row("switch_refused", reason=reason, **base)
@@ -380,6 +451,10 @@ class Switch:
 
             if not live or not live.get("game_id") or owner is None:
                 return refuse("no_game", "There's no game running to switch to this device.")
+            # B372: the switch itself needs the app's half: a device whose last poll did not say sw=1 is refused in
+            # words, nothing paused (a device the hub has not seen poll since its start is let through, as before)
+            if caller.client_id in b._seen and caller.client_id not in self.capable:
+                return refuse("needs_update", NEEDS_UPDATE_WORDS)
             # B359 (PRIVYHUB_SWITCH_INFLIGHT only): the first device's own game is going away; the hub still holds it
             # as the owner until the other's picture, so before this it answered "owned_here" and the app opened a
             # stream (the fast proof's 5). It answers with the moving words instead (absent: today's order)
@@ -561,10 +636,10 @@ class Switch:
                     reason = "not_open"
                 elif not seen.takes:
                     reason = "setting_off"
-                elif cid not in self.capable:
-                    reason = "needs_update"
                 else:
-                    can.append({"id": cid, "name": name, "class": seen.cls})
+                    # B372: a device whose app knows casts is a target whatever it knows of the switch (before, one
+                    # whose polls did not say sw=1 was "needs_update" here, and Play on TV to it was refused)
+                    can.append({"id": cid, "name": name, "class": seen.cls, "switch": int(cid in self.capable)})
                     continue
                 cannot.append({"id": cid, "name": name, "class": seen.cls, "reason": reason,
                                "text": REASON_WORDS[reason].format(name=name)})

@@ -266,6 +266,10 @@ def run_opus_sender(streamer: Any, session: OpusSession, client_ip: str, client_
             session.encoder_cpu_ns += time.thread_time_ns() - t0
             session.encoded_frames += 1
             session.payload_bytes += len(packet)
+            if getattr(streamer, "_warm_restart", False):   # B370 (WARM only): a re-aimed sound starts at (0, 0)
+                streamer._warm_restart = False
+                sequence, sample_timestamp = 0, 0
+                history.clear()
             datagram = header.pack(b"PHA1", PHA_VERSION_OPUS, CHANNELS, sequence, sample_timestamp,
                                    frame_samples) + packet
             # B362 (PRIVYHUB_SWITCH_WARM only): held = nothing sent; re-aimed = the joining device (absent: today's)

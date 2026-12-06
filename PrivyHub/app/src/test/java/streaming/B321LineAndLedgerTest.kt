@@ -46,7 +46,8 @@ class B321LineAndLedgerTest {
 
     @Test fun the_wiring() {
         val act = File("src/main/java/streaming/NativeStreamActivity.kt").readText()
-        assertEquals(3, Regex("noteDecoderClosed\\((it|d)\\)").findAll(act).count())
+        // B378 (queue DD): the close on a notice stops its decoder off the main thread: a fourth close, its counts kept
+        assertEquals(4, Regex("noteDecoderClosed\\((it|d)\\)").findAll(act).count())
         assertTrue(act.contains("FrameLedger.across(closedLedger, decoder?.ledger(), lastPacerLedger)"))
     }
 }

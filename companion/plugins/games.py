@@ -4485,7 +4485,10 @@ class GamesPlugin:
                 raise RuntimeError(f"Native stream started but game resume failed: {exc}") from exc
 
         if action == "native-stream-ready":
-            stream_status = self._native_stream.status()
+            # B367 (PRIVYHUB_SWITCH_WARM only): while a warm join's step down holds the stream's lock, the start's own
+            # answer (absent: the stream's status, as tonight)
+            _stepping = self._switch_warm().stepping_status() if self._switch_warm() is not None else None
+            stream_status = _stepping if _stepping is not None else self._native_stream.status()
             if not stream_status.get("active", False):
                 raise RuntimeError(
                     "Native stream is not active; gameplay remains paused."
@@ -4531,6 +4534,8 @@ class GamesPlugin:
             # C3-L4-L1: a session that starts starts at 7000 with no history.
             if not released.get("recovered", False):
                 self._adaptive_bitrate_session_ended()
+            if self._switch_warm() is not None:   # B367: a warm join's step up, once the game resumed (absent: none)
+                self._switch_warm().resumed()
 
             return {
                 "ready": True,

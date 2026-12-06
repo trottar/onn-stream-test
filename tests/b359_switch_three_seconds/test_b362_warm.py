@@ -66,6 +66,17 @@ class Relay:
     def _configure_scheme(self, ip):
         self.scheme_for = ip
 
+    @staticmethod
+    def _parse_simple_rtp(packet):                 # queue DB (B370): the gate rides on the relay's parser
+        return ("parsed", len(packet))
+
+    def feed(self, packet):                        # the relay's receive thread: its parser, before the send
+        self._parse_simple_rtp(packet)
+
+
+HDR = bytes([0x80, 0x60]) + bytes(10)
+IDR, P_FRAME = HDR + bytes([0x65, 0x88]), HDR + bytes([0x41, 0x9A])   # queue DB: an IDR slice and a P slice
+
 
 class Audio:
     def __init__(self, order):
@@ -192,7 +203,7 @@ def fresh_for(stream, box):
 class TheOrder(unittest.TestCase):
     def test_the_first_devices_packets_stop_then_reaimed_then_the_keyframe(self):
         s = Stream(rate=7000)
-        w, rows = warm(mods=modules(rung=Rung(2500)))
+        w, rows = warm(mods=modules(rung=Rung(5000)))      # queue DB: a floor of the LAN path's own (was 2500)
         self.assertTrue(w.hold(s, {"pid": 41}))
         self.assertTrue(s._running_locked())                 # the capture and encoder still running
         self.assertEqual(s.stops, [])
@@ -202,24 +213,32 @@ class TheOrder(unittest.TestCase):
         out = w.start(s, SECOND, 50000, 41, fresh_for(s, box))
         self.assertEqual(box, [])
         self.assertTrue(out["warm"])
+        # queue DB (B367/B370): the video's destination is set at the next keyframe, not at the re-aim
+        s._fec_relay.feed(P_FRAME)
+        s._fec_relay._group = ["mid-way"]
+        s._fec_relay.feed(IDR)
         after = s.order.log[held_at:]
-        self.assertEqual(after[0], ("video_to", (SECOND, 50000)))
+        self.assertEqual(after[0], ("video_to", None))
+        self.assertEqual(after[-1], ("video_to", (SECOND, 50000)))
         self.assertEqual([e[0] for e in after], ["video_to", "sound_target", "sound_held", "pads_to",
-                                                 "floor_splice_idr"])
+                                                 "floor_splice_idr", "video_to"])
         self.assertEqual(s._session_io.audio._warm_target, (SECOND, 50001))
         self.assertEqual(s._fec_relay.scheme_for, SECOND)                 # the second device's own FEC scheme
         self.assertEqual((s._fec_relay._group, s._fec_relay._pending, list(s._fec_relay._pace_queue)), ([], [], []))
         self.assertEqual(s.stops, [])                                      # never restarted
         row = [r for r in rows if r["step"] == "warm_start"][0]
-        self.assertEqual((row["warm"], row["floor_kbps"], row["floor_step"]), (True, 2500, "splice"))
+        self.assertEqual((row["warm"], row["floor_kbps"], row["floor_step"]), (True, 5000, "down_held"))
 
     def test_the_rate_goes_to_the_floor_and_climbs_from_it(self):
         s = Stream(rate=3500)                                 # the first device's ladder stepped down
         w, _ = warm(mods=modules(rung=None))                  # tonight: no start rung — the profile's 7000
         w.hold(s, {"pid": 7})
         w.start(s, SECOND, 50000, 7, lambda: self.fail("fresh"))
-        self.assertEqual(s.transitions, [7000])
-        self.assertEqual(s._active_bitrate_kbps, 7000)        # the ladder starts from here, as on any start
+        # queue DB (B367/B368): 3500 is no level of the LAN path: up to the path's lowest (5000), after the resume
+        self.assertEqual(s.transitions, [])
+        w.resumed()
+        self.assertEqual(s.transitions, [5000])
+        self.assertEqual(s._active_bitrate_kbps, 5000)        # the ladder climbs from here, as on any start
 
     def test_already_at_the_floor_no_step_the_next_idr(self):
         s = Stream(rate=7000)
@@ -309,6 +328,7 @@ class GiveBack(unittest.TestCase):
         w.hold(s, {"pid": 7})
         out = w.start(s, FIRST, 50000, 7, lambda: self.fail("fresh"))
         self.assertTrue(out["warm"])
+        s._fec_relay.feed(IDR)                                # queue DB (B370): at the next keyframe
         self.assertEqual(s._fec_relay._client, (FIRST, 50000))
         self.assertTrue(NoTimer.last.cancelled)
 
@@ -340,6 +360,12 @@ class InThePlugin(unittest.TestCase):
                 stream.active = True                   # the rig's stream stand-in: re-aimed, running
                 return {"active": True, "warm": True}
 
+            def stepping_status(self):                 # queue DB (B367): no step down holding the lock
+                return None
+
+            def resumed(self):
+                calls.append(("resumed",))
+
         r.p._switch.warm = Probe()
         stops = []
         real_stop = r.p._native_stream.stop
@@ -355,6 +381,7 @@ class InThePlugin(unittest.TestCase):
         self.assertTrue(st.get("warm"))
         self.assertEqual(calls[-1], ("start",))
         self.assertEqual(r.ready(TAB)["cast_move"]["state"], "done")
+        self.assertEqual(calls[-1], ("resumed",))           # queue DB (B367): a step up waits for this
 
 
 class SoundSenders(unittest.TestCase):

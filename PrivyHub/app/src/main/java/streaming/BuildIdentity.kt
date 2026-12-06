@@ -23,6 +23,7 @@ object BuildIdentity {
 
     /** Every `debug.privyhub.*` property the app reads (B238Test checks this against every literal in the source). */
     val DEBUG_PROPERTIES = listOf(
+        "debug.privyhub.ask_give_way",   // B379: every ask of a join lets the decoder give way (0 = queue DC's ask)
         "debug.privyhub.cheat_picker",
         "debug.privyhub.disc_change",
         "debug.privyhub.disc_safe",
@@ -31,6 +32,7 @@ object BuildIdentity {
         "debug.privyhub.inapp_gogc",
         "debug.privyhub.inapp_gomaxprocs",
         "debug.privyhub.input_queue",
+        "debug.privyhub.join_look_ms",   // B380: a warm join looked at every 100 ms (250 or 0 = the gate's 250-ms tick)
         "debug.privyhub.join_gate",   // B357: a join's ready gate at three clean ticks (0 = six, as a fresh start)
         "debug.privyhub.link_notice",
         "debug.privyhub.link_report",
@@ -38,27 +40,36 @@ object BuildIdentity {
         "debug.privyhub.mapping_picture",
         "debug.privyhub.decoder",   // B330: the software decoder at every start (debug only)
         "debug.privyhub.n64_card_top",
+        "debug.privyhub.hand_notice",   // B383: a close on a notice hands the notice to the menu's first frame (0 = none)
+        "debug.privyhub.not_owner_notice",   // B384: a not_owner in a move reads as the notice (0 = queue DD's words)
+        "debug.privyhub.one_rebuild",   // B385: a decoder rebuild after its release, one an output or 300 ms (0 = queue DD's)
+        "debug.privyhub.notice_close",   // B378: the close on a notice with no transition, its stop off the main thread (0 = as before)
         "debug.privyhub.opus_decode",
         "debug.privyhub.overlay_control_url",
         "debug.privyhub.overlay_hub",
         "debug.privyhub.overlay_in_app",
         "debug.privyhub.pad_slots",
         "debug.privyhub.pad_unbuffered",   // B326: the pad unbuffered (debug only)
+        "debug.privyhub.owner_poll",   // B375: the menu polls every 250 ms while its game may move (0 = the 1-s poll)
         "debug.privyhub.paused_bar_fit",
         "debug.privyhub.player_prompt",
         "debug.privyhub.pointer_hide",
         "debug.privyhub.press_timing",
         "debug.privyhub.ps2_patches",
+        "debug.privyhub.quiet_read",   // B365: the stream reads the cast status at 250 ms of quiet (0 = the 1-s watch only)
         "debug.privyhub.recv_priority",
         "debug.privyhub.restart_guard",
         "debug.privyhub.send_on_event",
         "debug.privyhub.shown_pace",
+        "debug.privyhub.stall_ask",   // B373: a join's stall after its first frame asks a keyframe at once (0 = B370's 2.5 s)
         "debug.privyhub.stall_signal",
         "debug.privyhub.start_gate_rearm",
         "debug.privyhub.surface_hold",
         "debug.privyhub.test_control_port",   // B320: the emulator's proof only
         "debug.privyhub.vod_retry",
+        "debug.privyhub.warm_fall_back",   // B370: a warm join with no picture starts fresh (0 = no fall-back)
         "debug.privyhub.warm_gate",   // B363: a warm join's ready gate at two clean ticks (0 = three, the join's)
+        "debug.privyhub.warm_tick_ms",   // B369: a warm join's gate tick, 250 ms (500 or 0 = the 500-ms tick)
         "debug.privyhub.wifi_lock",
     )
 

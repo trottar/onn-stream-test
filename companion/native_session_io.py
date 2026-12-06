@@ -126,6 +126,7 @@ class NativeAudioStreamer:
         self._client_port: int | None = None
         self._warm_held = False                                 # B362: a switch's hold (absent: never set)
         self._warm_target: tuple[str, int] | None = None        # B362: the re-aimed destination (None: today's)
+        self._warm_restart = False                              # B370: a re-aimed sound begins at (0, 0) (absent: never)
         self._timing_path: Path | None = None
         self._last_status: dict[str, Any] = {}
 
@@ -574,6 +575,13 @@ class NativeAudioStreamer:
                         payload = self.LINUX_SILENCE_PAYLOAD
                         self._linux_sender_underflows += 1
 
+                # B370 (PRIVYHUB_SWITCH_WARM only): a re-aimed sound begins as a fresh one does — sequence and
+                # timestamp (0, 0), no copies of the first device's packets (absent: never set, today's counters)
+                if self._warm_restart:
+                    self._warm_restart = False
+                    sequence, sample_timestamp = 0, 0
+                    history.clear()
+
                 datagram = self.LINUX_HEADER.pack(
                     b"PHA1",
                     1,
@@ -1000,6 +1008,7 @@ class NativeAudioStreamer:
         self._client_port = int(client_port)
         self._warm_held = False            # B362: a fresh sound goes to its own device (never left held or re-aimed)
         self._warm_target = None
+        self._warm_restart = False
         self._linux_stop_event.clear()
         self._linux_ready = False
         self._linux_packets_sent = 0
