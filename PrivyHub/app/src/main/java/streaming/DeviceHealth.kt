@@ -6,7 +6,9 @@ import org.json.JSONObject
 /**
  * B391 (queue DF): the device's health, in every game report, in every movie report (B392) and on a beat of its own
  * (once a minute while the app is in front, whatever screen) to a hub whose status says `diag.device_health: 1`.
- * `debug.privyhub.device_health=0` = today's app: no watchdog, no frame listener, no block, no beat.
+ * `debug.privyhub.device_health=0` = no frame listener, no block, no beat (no gathering, no sending). B404 (queue DG): the
+ * main-thread watchdog and its once-a-minute log line run under their own property, [WATCHDOG_PROPERTY], on unless `0`,
+ * whatever device_health says — so a proof reads the same line with device_health on and off.
  *
  * This file is the pure part (counters, the choosing of the connection's words, the gate and the block's JSON), on the
  * caller's clock, so the JVM tests can hold it; [DeviceHealthAndroid] gathers on a background thread and sends.
@@ -18,6 +20,14 @@ object DeviceHealth {
     const val PROPERTY = "debug.privyhub.device_health"
 
     fun on(value: String?): Boolean = value?.trim() != "0"
+
+    /** B404: the main-thread watchdog and its log line (0 = none; device_health does not decide it). */
+    const val WATCHDOG_PROPERTY = "debug.privyhub.main_watchdog"
+    /** The watchdog's line in the app's log, once a minute while the app is in front (tag [WATCHDOG_TAG]). */
+    const val WATCHDOG_LINE_MS = 60_000L
+    const val WATCHDOG_TAG = "PrivyHub-Watchdog"
+
+    fun watchdogOn(value: String?): Boolean = value?.trim() != "0"
 
     /** A block is gathered at most this often (the beat, a game report and a movie report share it). */
     const val MIN_GAP_MS = 10_000L
@@ -46,6 +56,14 @@ object DeviceHealth {
 
         /** Over 100 / 700 / 3000 ms, the worst and the pings (for the tests: [take] builds the JSON). */
         @Synchronized fun peek(): List<Long> = counts.toList() + worst + pings
+
+        /** B404: the watchdog's log line since the last one, and a fresh start (numbers only). */
+        @Synchronized fun takeLine(): String {
+            val line = "main thread held over_100_ms=${counts[0]} over_700_ms=${counts[1]} over_3000_ms=${counts[2]} " +
+                "worst_ms=$worst pings=$pings"
+            counts.fill(0L); worst = 0L; pings = 0L
+            return line
+        }
 
         @Synchronized fun take(): JSONObject {
             val o = JSONObject()
@@ -158,6 +176,31 @@ object DeviceHealth {
     /** The beat is sent: the property on, the hub's status says the line is on, the app in front, a minute since. */
     fun beatNow(propertyOn: Boolean, hubSaysOn: Boolean, inFront: Boolean, sinceLastBeatMs: Long): Boolean =
         propertyOn && hubSaysOn && inFront && (sinceLastBeatMs < 0L || sinceLastBeatMs >= BEAT_MS)
+
+    /** B404 (queue DG): the beat goes on while a movie plays even when no screen of the app is counted started; otherwise
+     *  only while in front, as queue DF. (The menu releases its player when it stops and a game's screen keeps the
+     *  display on, so this is a belt: 12-06's sparse beats came from the hub's word, see [HubWord].) A game's screen
+     *  stopped is not kept: a game does not play on behind it. */
+    fun beatKeeps(inFront: Boolean, screen: String): Boolean = inFront || screen == "movie"
+
+    /** B404: the next beat's delay so beats keep their minute (the beat's own calls do not push the next one later). */
+    fun nextBeatDelayMs(beatStartedMs: Long, nowMs: Long): Long = (BEAT_MS - (nowMs - beatStartedMs)).coerceIn(1_000L, BEAT_MS)
+
+    /** B404 (queue DG): the hub's `diag.device_health` word, read at most every [HUB_WORD_MS] and kept when a read
+     *  fails. 12-06: once the hub lost the outside, some of its /status answers took 9-10 s; the beat read /status
+     *  before every beat with a 3-s time-out, so most beats were dropped (14-35 min apart). The movie's report reads it
+     *  once at its start and kept its 30 s. A failed send asks for a fresh read at the next beat. */
+    class HubWord {
+        private var word: Boolean? = null
+        private var readAt = -1L
+        @Synchronized fun readDue(nowMs: Long): Boolean = word == null || readAt < 0L || nowMs - readAt >= HUB_WORD_MS
+        /** [read] null = the read failed (the last word kept). */
+        @Synchronized fun noteRead(nowMs: Long, read: Boolean?) { if (read != null) { word = read; readAt = nowMs } }
+        @Synchronized fun sendFailed() { readAt = -1L }
+        @Synchronized fun on(): Boolean = word == true
+    }
+
+    const val HUB_WORD_MS = 10 * 60_000L
 
     /** The hub's status says `diag.<key>: 1` (absent on a hub without the line: false). */
     fun hubSays(statusJson: JSONObject?, key: String): Boolean =

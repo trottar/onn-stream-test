@@ -1,0 +1,15 @@
+# B405 (queue DG): the hub heals itself when it loses the outside. A SYSTEM unit (root: a link bounce, a network
+# service restart and a reboot need it). NOT installed by any session; the user installs it by one paste
+# (docs/memory/evidence/B397_SELF_STOP_AND_FIXES_2026-12-06.md, B405). It runs as a DRY RUN (rows "would have ...")
+# unless a drop-in sets HUB_SELFHEAL_ACT=1. Root runs its own root-owned copy (/usr/local/sbin), not the repo's
+# file. Rows: logs/hub_selfheal.jsonl; state: /var/lib/hub-selfheal/state.json.
+[Unit]
+Description=Hub self-heal (B405): one look a minute at the outside; link bounce, network restart, then one clean restart
+After=network.target
+
+[Service]
+Type=oneshot
+StateDirectory=hub-selfheal
+ExecStart=/usr/bin/python3 -B /usr/local/sbin/hub_selfheal.py --log /home/privyhub/Projects/onn-stream-test/logs/hub_selfheal.jsonl --state /var/lib/hub-selfheal/state.json --iface eno1
+TimeoutStartSec=50s
+Nice=5

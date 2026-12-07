@@ -25,14 +25,18 @@ object ConnFallbackAndroid {
     @Volatile private var failedCalls = 0
     @Volatile private var readStalledSince = -1L
 
-    fun propertyOn(): Boolean = ConnFallback.on(try {
+    /** B399 (queue DG): the property for this device's class (unset on the TV class: off). */
+    fun propertyOn(context: Context): Boolean =
+        ConnFallback.onFor(propertyValue(), try { BuildIdentity.deviceClassOf(context.packageManager) } catch (_: Throwable) { null })
+
+    private fun propertyValue(): String? = try {
         Class.forName("android.os.SystemProperties").getMethod("get", String::class.java)
             .invoke(null, ConnFallback.PROPERTY) as? String
-    } catch (_: Throwable) { null })
+    } catch (_: Throwable) { null }
 
     /** Once per process, from the menu. [host] the stored hub host; [safe] true between movies or at a player retry. */
     @Synchronized fun install(context: Context, host: () -> String, safe: () -> Boolean) {
-        if (installed || !propertyOn()) return
+        if (installed || !propertyOn(context)) return
         installed = true
         ConnFallback.propertyOnCached = true
         ctx = context.applicationContext

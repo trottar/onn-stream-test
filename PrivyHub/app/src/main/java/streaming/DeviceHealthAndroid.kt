@@ -26,12 +26,21 @@ import java.net.URL
  * frame listener, and the beat once a minute while any of the app's screens is in front. Installed once from the menu's
  * onCreate when `debug.privyhub.device_health` is not `0`; nothing runs while the app is in the background.
  *
+ * B404 (queue DG): the watchdog and its log line ([DeviceHealth.WATCHDOG_TAG], once a minute while in front) are installed
+ * when `debug.privyhub.main_watchdog` is not `0`, whatever device_health says (device_health=0 stops only the gathering
+ * and the sending); the beat keeps its minute while a movie plays (even with no screen counted started), and reads the
+ * hub's word at most every 10 minutes instead of before every beat.
+ *
  * What a device refuses is said, not guessed: `load_refused` where /proc/loadavg cannot be read, `temps` empty where the
  * thermal zones are refused, `own_exits_low_memory` null below Android 11 (the app sees only its own exits: whether
  * the system closed *other* apps is not visible to it).
  */
 object DeviceHealthAndroid {
     @Volatile private var installed = false
+    @Volatile private var watchdogOn = false              // B404
+    private val dogLine = DeviceHealth.StallCounter()     // B404: the watchdog's own counts for its log line
+    @Volatile private var dogLineAt = -1L
+    private val hubWord = DeviceHealth.HubWord()          // B404
     private lateinit var app: Application
     private lateinit var hostOf: () -> String
     private lateinit var thread: HandlerThread
@@ -58,8 +67,12 @@ object DeviceHealthAndroid {
 
     /** Once per process, from the menu; [host] gives the hub's host as the menu dials it. */
     @Synchronized fun install(application: Application, host: () -> String) {
-        if (installed || !propertyOn()) return
-        installed = true
+        if (installed || watchdogOn) return
+        val health = propertyOn()
+        val dog = DeviceHealth.watchdogOn(systemProperty(DeviceHealth.WATCHDOG_PROPERTY))   // B404
+        if (!health && !dog) return
+        installed = health
+        watchdogOn = dog
         app = application
         hostOf = host
         thread = HandlerThread("PrivyHub-Health", Process.THREAD_PRIORITY_BACKGROUND).also { it.start() }
@@ -68,13 +81,21 @@ object DeviceHealthAndroid {
             override fun onActivityStarted(a: Activity) {
                 started++
                 screen = if (a is NativeStreamActivity) "game" else "menu"
-                addFrames(a)
-                if (started == 1) { bg.removeCallbacksAndMessages(null); bg.post(ping); bg.postDelayed(beat, 5_000L) ; bg.post(connPoll) }
+                if (installed) addFrames(a)
+                if (started == 1) {
+                    bg.removeCallbacksAndMessages(null)
+                    if (watchdogOn) { dogLineAt = SystemClock.uptimeMillis(); bg.post(ping) }
+                    if (installed) { bg.postDelayed(beat, 5_000L); bg.post(connPoll) }
+                }
             }
             override fun onActivityStopped(a: Activity) {
                 started = (started - 1).coerceAtLeast(0)
-                removeFrames(a)
-                if (started == 0) bg.removeCallbacksAndMessages(null)
+                if (installed) removeFrames(a)
+                if (started == 0) {
+                    bg.removeCallbacksAndMessages(null)
+                    // B404: a movie or a game still playing (the screen asleep over it): the beat keeps its minute
+                    if (installed && DeviceHealth.beatKeeps(false, screen)) bg.postDelayed(beat, DeviceHealth.BEAT_MS)
+                }
             }
             override fun onActivityCreated(a: Activity, b: Bundle?) {}
             override fun onActivityResumed(a: Activity) {}
@@ -97,7 +118,17 @@ object DeviceHealthAndroid {
             if (!pingOut) {
                 pingOut = true
                 val at = SystemClock.uptimeMillis()
-                main.post { stalls.note(SystemClock.uptimeMillis() - at); pingOut = false }
+                main.post {
+                    val d = SystemClock.uptimeMillis() - at
+                    if (installed) stalls.note(d)
+                    dogLine.note(d)
+                    pingOut = false
+                }
+            }
+            val now = SystemClock.uptimeMillis()                    // B404: the watchdog's line, once a minute
+            if (dogLineAt >= 0L && now - dogLineAt >= DeviceHealth.WATCHDOG_LINE_MS) {
+                dogLineAt = now
+                android.util.Log.i(DeviceHealth.WATCHDOG_TAG, dogLine.takeLine())
             }
             bg.postDelayed(this, DeviceHealth.PING_MS)
         }
@@ -215,24 +246,27 @@ object DeviceHealthAndroid {
 
     private val beat: Runnable = object : Runnable {
         override fun run() {
-            if (started == 0) return
-            try { beatOnce() } catch (_: Throwable) {}
-            bg.postDelayed(this, DeviceHealth.BEAT_MS)
+            if (!DeviceHealth.beatKeeps(started > 0, screen)) return      // B404: a movie or game keeps it going
+            val at = SystemClock.elapsedRealtime()
+            try { beatOnce(at) } catch (_: Throwable) {}
+            bg.postDelayed(this, DeviceHealth.nextBeatDelayMs(at, SystemClock.elapsedRealtime()))
         }
     }
 
-    private fun beatOnce() {
-        val now = SystemClock.elapsedRealtime()
+    private fun beatOnce(now: Long) {
         val host = hostOf()
-        val status = getJsonOrNull("http://$host:8765/status")
-        if (!DeviceHealth.beatNow(propertyOn(), DeviceHealth.hubSays(status, "device_health"), started > 0,
+        if (hubWord.readDue(now)) {                                          // B404: not before every beat
+            val status = getJsonOrNull("http://$host:8765/status")
+            hubWord.noteRead(now, status?.let { DeviceHealth.hubSays(it, "device_health") })
+        }
+        if (!DeviceHealth.beatNow(propertyOn(), hubWord.on(), DeviceHealth.beatKeeps(started > 0, screen),
                 if (lastBeatAt < 0L) -1L else now - lastBeatAt)) return
         lastBeatAt = now
         val block = block() ?: return
         val body = JSONObject()
         body.put("device_class", BuildIdentity.deviceClassOf(app.packageManager) ?: JSONObject.NULL)
         body.put("why", "beat"); body.put("screen", screen); body.put("health", block)
-        postOrFalse("http://$host:8765/diagnostics/device-health", body)
+        if (!postOrFalse("http://$host:8765/diagnostics/device-health", body)) hubWord.sendFailed()
     }
 
     /** One GET of the hub's JSON with the app's identity header (any background thread); null on any failure. */

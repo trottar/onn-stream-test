@@ -25,7 +25,7 @@ object BuildIdentity {
     val DEBUG_PROPERTIES = listOf(
         "debug.privyhub.ask_give_way",   // B379: every ask of a join lets the decoder give way (0 = queue DC's ask)
         "debug.privyhub.cheat_picker",
-        "debug.privyhub.device_health",   // B391: the health block, its watchdog and its beat (0 = none)
+        "debug.privyhub.device_health",   // B391: the health block and its beat (0 = none; B404: the watchdog has its own)
         "debug.privyhub.disc_change",
         "debug.privyhub.disc_safe",
         "debug.privyhub.fall_back_after_ask",   // B388: no fall-back sooner than 1.0 s after a join's last ask (0 = queue DE's)
@@ -39,8 +39,9 @@ object BuildIdentity {
         "debug.privyhub.link_notice",
         "debug.privyhub.link_report",
         "debug.privyhub.loss_guard",
+        "debug.privyhub.main_watchdog",   // B404: the main-thread watchdog and its log line (0 = none), apart from device_health
         "debug.privyhub.mapping_picture",
-        "debug.privyhub.conn_fallback",   // B395: the Tailscale app as the own connection's fallback (0 = none)
+        "debug.privyhub.conn_fallback",   // B395: the Tailscale app as the own connection's fallback (0 = none; B399: unset on the TV class = none, 1 = on)
         "debug.privyhub.decoder",   // B330: the software decoder at every start (debug only)
         "debug.privyhub.movie_move",   // B394: a movie moves between devices like a game (0 = none)
         "debug.privyhub.movie_report",   // B392: a movie's own record to the hub (0 = none)

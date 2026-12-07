@@ -3773,6 +3773,8 @@ class GamesPlugin:
                 discard_kept=self._emulator.discard_recovery_state, pause_and_stop=self._cast_pause_and_stop,
                 # B389: a switch's kept save in its own place, with its own discard (never the recovery index)
                 keep=self._emulator.save_switch_state, discard_aside=self._emulator.discard_switch_state,
+                # B401: a move's kept save in the switch's own place (used only under SAVE_ASIDE)
+                pause_keep_aside_and_stop=self._cast_pause_keep_aside_and_stop,
                 # B361: the one call's join re-aims the running pads (no new pads, no 0.35-s wait)
                 join=lambda who, gid: self._cast_join(who, gid, client_ip, owns_now=False, reaim=True))
             if switched is not None:
@@ -4772,6 +4774,21 @@ class GamesPlugin:
         if status.get("active", False) and not status.get("paused", False):
             self._emulator.pause()
         kept = self._emulator.save_recovery_state()
+        try:
+            self._native_stream.stop()
+        except Exception:
+            pass
+        return kept
+
+    def _cast_pause_keep_aside_and_stop(self) -> dict[str, Any]:
+        """B401 (PRIVYHUB_SWITCH_SAVE_ASIDE=1 only): a move as `_cast_pause_keep_and_stop`, its kept save in the
+        switch's own place (`save_switch_state`); the recovery index and its files untouched."""
+        self._recovery.session_ended()
+        self._adaptive_bitrate_session_ended()
+        status = self._emulator.status()
+        if status.get("active", False) and not status.get("paused", False):
+            self._emulator.pause()
+        kept = self._emulator.save_switch_state()
         try:
             self._native_stream.stop()
         except Exception:

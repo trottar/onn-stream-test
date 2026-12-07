@@ -684,9 +684,7 @@ class MainActivity : AppCompatActivity() {
 
             if (gameSessionActive) {
                 showGameEndDialog()
-            } else if (movieMoveOffered && movieMoveBeating) {
-                movieMoveStopOrMove()   // B394: Stop / Move to <name> / Cancel (nowhere to move: today's stop)
-            } else {
+            } else {   // B403: STOP stops at once (Move to <name> has its own control beside it)
                 stopPlaybackAndRemoteSource()
             }
         }
@@ -16524,7 +16522,8 @@ private fun requestGameStateAction(
 
     private fun httpPost(
         urlString: String,
-        identityAttempt: Int = 0
+        identityAttempt: Int = 0,
+        form: String? = null   // B398: a form body (a movie call's fields); null: no body, as today
     ): String {
 
         val connection =
@@ -16548,13 +16547,17 @@ private fun requestGameStateAction(
             connection.useCaches =
                 false
 
+            val formBytes = form?.toByteArray(Charsets.UTF_8)
             connection.doOutput =
-                false
+                formBytes != null
 
             connection.setRequestProperty(
                 "Content-Length",
-                "0"
+                (formBytes?.size ?: 0).toString()
             )
+            if (formBytes != null) {
+                connection.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+            }
 
             connection.setRequestProperty(
                 "Cache-Control",
@@ -16567,6 +16570,7 @@ private fun requestGameStateAction(
                 connection,
                 urlString
             )
+            if (formBytes != null) connection.outputStream.use { it.write(formBytes) }
 
 
             val responseCode =
@@ -16601,7 +16605,8 @@ private fun requestGameStateAction(
                 ) {
                     return httpPost(
                         urlString,
-                        identityAttempt + 1
+                        identityAttempt + 1,
+                        form
                     )
                 }
 
@@ -17105,7 +17110,7 @@ private fun requestGameStateAction(
      */
     private fun followFallback(upstream: androidx.media3.datasource.DataSource.Factory):
         androidx.media3.datasource.DataSource.Factory {
-        if (!overlayInApp || !com.safeiot.privyhub.streaming.ConnFallbackAndroid.propertyOn()) return upstream
+        if (!overlayInApp || !com.safeiot.privyhub.streaming.ConnFallbackAndroid.propertyOn(this)) return upstream   // B399: by class
         val own = com.safeiot.privyhub.streaming.OverlayInApp.LOOPBACK
         return androidx.media3.datasource.ResolvingDataSource.Factory(upstream) { spec ->
             val now = getCompanionHost()
@@ -17304,7 +17309,7 @@ private fun requestGameStateAction(
                     val st = com.safeiot.privyhub.streaming.MovieMove.Stages(press)
                     st.told(android.os.SystemClock.uptimeMillis())
                     movieMoveStartAt(r.optString("movie_move"), r.optString("src"), r.optLong("pos_ms", 0L),
-                        r.optString("text"), st)
+                        r.optString("text"), st, com.safeiot.privyhub.streaming.MovieMove.vodFileFrom(r))
                 }
             } catch (error: Exception) {
                 Log.w(TAG, "movie switch here failed: ${error.javaClass.simpleName}")
@@ -17322,7 +17327,7 @@ private fun requestGameStateAction(
             return
         }
         movieMoveStartAt(p.request, p.src, p.posMs, p.text,
-            com.safeiot.privyhub.streaming.MovieMove.Stages(android.os.SystemClock.uptimeMillis()))
+            com.safeiot.privyhub.streaming.MovieMove.Stages(android.os.SystemClock.uptimeMillis()), p.file)
     }
 
     private fun movieMoveOnNotice(n: com.safeiot.privyhub.streaming.MovieMove.Notice) {
@@ -17349,7 +17354,8 @@ private fun requestGameStateAction(
 
     /** Start a movie by its source id at a place (a pickup, a Switch here, a RESUME): no "Resume from" question. */
     private fun movieMoveStartAt(request: String?, src: String, posMs: Long, text: String,
-                                 stages: com.safeiot.privyhub.streaming.MovieMove.Stages?) {
+                                 stages: com.safeiot.privyhub.streaming.MovieMove.Stages?,
+                                 file: com.safeiot.privyhub.streaming.MovieMove.VodFile? = null) {
         if (src.isEmpty()) return
         val host = getCompanionHost()
         if (host.isBlank()) { request?.let { movieMoveTellStarted(it, false) }; return }
@@ -17361,6 +17367,19 @@ private fun requestGameStateAction(
         if (direct != null && !direct.url.isNullOrBlank()) {
             beginPlayback(node = node, playback = direct, mediaUrl = direct.url, startPositionMs = posMs,
                 clearSavedProgress = false)
+            stages?.started(android.os.SystemClock.uptimeMillis())
+            return
+        }
+        // B402: a movie file whose place is known opens at once at the place; the hub's start call goes beside it
+        val atOnce = com.safeiot.privyhub.streaming.MovieMove.openAtOnce(host, file,
+            direct?.let { com.safeiot.privyhub.streaming.MovieMove.vodFile(it.type, it.port, it.path) })
+        if (atOnce != null) {
+            val f = file ?: com.safeiot.privyhub.streaming.MovieMove.vodFile(direct?.type, direct?.port ?: 0, direct?.path)!!
+            networkExecutor.execute {
+                try { httpPost("http://$host:$CONTROL_PORT/sources/$src/start") } catch (_: Exception) { }
+            }
+            beginPlayback(node = node, playback = direct ?: PlaybackInfo(type = "vod", port = f.port, path = f.path),
+                mediaUrl = atOnce, startPositionMs = posMs, clearSavedProgress = false)
             stages?.started(android.os.SystemClock.uptimeMillis())
             return
         }
@@ -17388,7 +17407,9 @@ private fun requestGameStateAction(
         if (host.isBlank()) return
         networkExecutor.execute {
             try {
-                httpPost("http://$host:$CONTROL_PORT${com.safeiot.privyhub.streaming.MovieMove.startedPath(request, ok)}")
+                com.safeiot.privyhub.streaming.MovieMove.startedCall(request, ok).let {
+                    httpPost("http://$host:$CONTROL_PORT${it.path}", form = it.form)
+                }
             } catch (error: Exception) {
                 Log.w(TAG, "movie started answer failed: ${error.javaClass.simpleName}")
             }
@@ -17419,6 +17440,7 @@ private fun requestGameStateAction(
         movieMoveBeating = true
         castHandler.removeCallbacks(movieMoveBeat)
         castHandler.post(movieMoveBeat)
+        movieMoveTargetsStart()   // B403: the Move to control beside STOP
     }
 
     private val movieMoveBeat: Runnable = object : Runnable {
@@ -17432,8 +17454,9 @@ private fun requestGameStateAction(
             val movie = movieMoveHash
             if (host.isNotBlank()) networkExecutor.execute {
                 try {
-                    val r = JSONObject(httpPost("http://$host:$CONTROL_PORT" +
-                        com.safeiot.privyhub.streaming.MovieMove.beatPath(src, movie, pos, state)))
+                    val r = com.safeiot.privyhub.streaming.MovieMove.beatCall(src, movie, pos, state).let {
+                        JSONObject(httpPost("http://$host:$CONTROL_PORT${it.path}", form = it.form))
+                    }
                     val n = com.safeiot.privyhub.streaming.MovieMove.noticeFrom(r.optJSONObject("notice"))
                     if (com.safeiot.privyhub.streaming.MovieMove.stopsOnBeat(n)) runOnUiThread { movieMoveOnNotice(n!!) }
                 } catch (_: Exception) {
@@ -17446,6 +17469,7 @@ private fun requestGameStateAction(
 
     /** From releasePlayer: the beat stops and the hub hears the movie ended here (once). */
     private fun movieMoveEndBeat() {
+        movieMoveTargetsStop()   // B403
         if (!movieMoveBeating) return
         movieMoveBeating = false
         castHandler.removeCallbacks(movieMoveBeat)
@@ -17454,8 +17478,9 @@ private fun requestGameStateAction(
         if (host.isBlank()) return
         networkExecutor.execute {
             try {
-                httpPost("http://$host:$CONTROL_PORT" +
-                    com.safeiot.privyhub.streaming.MovieMove.beatPath(src, movieMoveHash, 0L, "ended"))
+                com.safeiot.privyhub.streaming.MovieMove.beatCall(src, movieMoveHash, 0L, "ended").let {
+                    httpPost("http://$host:$CONTROL_PORT${it.path}", form = it.form)
+                }
             } catch (_: Exception) {
             }
         }
@@ -17482,28 +17507,87 @@ private fun requestGameStateAction(
         return ok to why
     }
 
-    /** The stop button while a movie plays (offered): Stop, Move to <name>, Cancel; nowhere to move: today's stop. */
-    private fun movieMoveStopOrMove() {
-        val host = getCompanionHost()
-        if (host.isBlank()) { stopPlaybackAndRemoteSource(); return }
-        networkExecutor.execute {
-            val targets = try { movieMoveReadTargets(host).first } catch (_: Exception) { emptyList() }
-            runOnUiThread {
-                if (targets.isEmpty() || player == null) { stopPlaybackAndRemoteSource(); return@runOnUiThread }
-                val b = AlertDialog.Builder(this).setTitle("PrivyHub")
-                    .setPositiveButton("Stop") { _, _ -> stopPlaybackAndRemoteSource() }
-                    .setNegativeButton("Cancel", null)
-                if (targets.size == 1) {
-                    b.setNeutralButton("Move to ${targets[0].second}") { _, _ -> movieMoveSend(targets[0].first, "move") }
-                } else {
-                    b.setNeutralButton("Move to…") { _, _ ->
-                        AlertDialog.Builder(this).setTitle("Move to")
-                            .setItems(targets.map { it.second }.toTypedArray()) { _, i -> movieMoveSend(targets[i].first, "move") }
-                            .setNegativeButton("Cancel", null).show()
-                    }
+    // ---- B403 (queue DG, under debug.privyhub.movie_move): STOP is one press; Move to <name> is its own control --------
+    private var movieMoveButton: Button? = null
+    @Volatile private var movieMoveTargets: List<Pair<String, String>> = emptyList()
+    private var movieMoveTargetsLookAt = -1L
+
+    /** The Move to control, made once beside STOP in the top bar (the remote's arrows reach it from STOP). */
+    private fun movieMoveButtonView(): Button? {
+        movieMoveButton?.let { return it }
+        val bar = stopButton.parent as? ViewGroup ?: return null
+        val b = Button(this).apply {
+            textSize = 15f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            isAllCaps = false
+            background = stopButton.background?.constantState?.newDrawable()?.mutate()
+            setTextColor(stopButton.textColors)
+            isFocusable = true
+            visibility = View.GONE
+            setOnClickListener { movieMoveMovePress() }
+        }
+        val lp = ViewGroup.MarginLayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, stopButton.layoutParams?.height
+            ?: ViewGroup.LayoutParams.WRAP_CONTENT)
+        bar.addView(b, bar.indexOfChild(stopButton) + 1, bar.generateLayoutParamsCompat(lp))
+        movieMoveButton = b
+        return b
+    }
+
+    private fun ViewGroup.generateLayoutParamsCompat(lp: ViewGroup.MarginLayoutParams): ViewGroup.LayoutParams =
+        if (this is android.widget.LinearLayout) android.widget.LinearLayout.LayoutParams(lp) else lp
+
+    private fun movieMoveDrawMoveButton() {
+        val c = com.safeiot.privyhub.streaming.MovieStopControls.controls(player != null && movieMoveBeating,
+            movieMoveOffered, movieMoveTargets.map { it.second })
+        val b = if (c.moveShown) movieMoveButtonView() else movieMoveButton
+        b ?: return
+        if (c.moveShown) {
+            if (b.text?.toString() != c.moveLabel) b.text = c.moveLabel
+            if (b.visibility != View.VISIBLE) b.visibility = View.VISIBLE
+        } else if (b.visibility != View.GONE) {
+            if (b.hasFocus()) stopButton.requestFocus()
+            b.visibility = View.GONE
+        }
+    }
+
+    private val movieMoveTargetsLook: Runnable = object : Runnable {
+        override fun run() {
+            if (!movieMoveBeating || player == null) return
+            val now = android.os.SystemClock.uptimeMillis()
+            if (com.safeiot.privyhub.streaming.MovieStopControls.targetsLookDue(now, movieMoveTargetsLookAt)) {
+                movieMoveTargetsLookAt = now
+                val host = getCompanionHost()
+                if (host.isNotBlank()) networkExecutor.execute {
+                    val t = try { movieMoveReadTargets(host).first } catch (_: Exception) { emptyList() }
+                    runOnUiThread { movieMoveTargets = t; movieMoveDrawMoveButton() }
                 }
-                b.show()
             }
+            castHandler.postDelayed(this, com.safeiot.privyhub.streaming.MovieStopControls.TARGETS_LOOK_MS)
+        }
+    }
+
+    private fun movieMoveTargetsStart() {
+        movieMoveTargetsLookAt = -1L
+        castHandler.removeCallbacks(movieMoveTargetsLook)
+        castHandler.post(movieMoveTargetsLook)
+    }
+
+    private fun movieMoveTargetsStop() {
+        castHandler.removeCallbacks(movieMoveTargetsLook)
+        movieMoveTargets = emptyList()
+        movieMoveDrawMoveButton()
+    }
+
+    /** The Move to control pressed: one target, the move at once; several, the list first. STOP is never asked. */
+    private fun movieMoveMovePress() {
+        val targets = movieMoveTargets
+        if (targets.isEmpty() || player == null) { movieMoveDrawMoveButton(); return }
+        if (com.safeiot.privyhub.streaming.MovieStopControls.pressGoesAtOnce(targets.size)) {
+            movieMoveSend(targets[0].first, "move")
+        } else {
+            AlertDialog.Builder(this).setTitle("Move to")
+                .setItems(targets.map { it.second }.toTypedArray()) { _, i -> movieMoveSend(targets[i].first, "move") }
+                .setNegativeButton("Cancel", null).show()
         }
     }
 
@@ -17521,7 +17605,8 @@ private fun requestGameStateAction(
                 }
                 AlertDialog.Builder(this).setTitle("Play on")
                     .setItems(targets.map { "Play on ${it.second}" }.toTypedArray()) { _, i ->
-                        movieMoveSend(targets[i].first, "play", node.id, "", 0L)
+                        movieMoveSend(targets[i].first, "play", node.id,
+                            com.safeiot.privyhub.streaming.MovieMove.playOnHash(node.playback?.type, node.playback?.path), 0L)
                     }
                     .setNegativeButton("Cancel", null).show()
             }
@@ -17539,8 +17624,9 @@ private fun requestGameStateAction(
         val press = android.os.SystemClock.uptimeMillis()
         networkExecutor.execute {
             try {
-                val r = JSONObject(httpPost("http://$host:$CONTROL_PORT" +
-                    com.safeiot.privyhub.streaming.MovieMove.movePath(target, kind, src, movie, pos)))
+                val r = com.safeiot.privyhub.streaming.MovieMove.moveCall(target, kind, src, movie, pos).let {
+                    JSONObject(httpPost("http://$host:$CONTROL_PORT${it.path}", form = it.form))
+                }
                 val told = android.os.SystemClock.uptimeMillis() - press
                 runOnUiThread {
                     val text = r.optString("text", if (r.optBoolean("ok")) "" else "Couldn't move it.")

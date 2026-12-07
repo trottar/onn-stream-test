@@ -15,7 +15,7 @@ import java.security.MessageDigest
  *   refused connection, an HTTP code), whether the retry was the app's own or the user's press, and the connection's
  *   state then;
  * - the reads: a reopen a little behind what was already read (the player's retry after a stalled read), a read with no
- *   byte for [READ_GAP_MS] or more, a bounded read that took [SLOW_READ_MS] or more (12-06: a 5-MB tail read of 17 s);
+ *   byte for [READ_GAP_MS] or more while the player waited for data (B399: not while its buffer is full), a bounded read that took [SLOW_READ_MS] or more (12-06: a 5-MB tail read of 17 s);
  * - at each send: the position, the bytes read, and the health block (B391).
  *
  * A movie is named only by [movieHash] (the hub's own range-row hash of the media path); never its name or path.
@@ -27,6 +27,13 @@ object MovieReport {
     const val READ_GAP_MS = 2_000L
     const val SLOW_READ_MS = 5_000L
     const val LIST_MAX = 40
+    /** B399 (queue DG): the player is "waiting for data" while it buffers or has less than this ahead. Only then is a
+     *  read with no byte trouble: a player with 15-30 s buffered simply stops reading (12-06: 15-36 s gaps, healthy). */
+    const val WAITING_AHEAD_MS = 3_000L
+
+    /** B399: waiting for data — buffering, or a known buffer ahead under [WAITING_AHEAD_MS] (-1 = not known). */
+    fun waitingForData(buffering: Boolean, bufferedAheadMs: Long): Boolean =
+        buffering || (bufferedAheadMs in 0L until WAITING_AHEAD_MS)
 
     fun on(value: String?): Boolean = value?.trim() != "0"
 
@@ -79,6 +86,10 @@ object MovieReport {
         private var openBytes = 0L
         private var lastByteAt = -1L
         private var gapNoted = false
+        // B399: the player's own word on waiting for data (true until it says otherwise: a start waits for its data),
+        // and whether it waited at any time since the last byte (a gap counts only then).
+        private var waiting = true
+        private var waitedSinceByte = true
         private var seq = 0
         private var dropped = 0
         var lastSentAt = -1L; private set
@@ -86,6 +97,14 @@ object MovieReport {
         private fun add(list: ArrayList<Map<String, Any>>, o: Map<String, Any>) {
             list.add(o); if (list.size > LIST_MAX) { list.removeAt(0); dropped++ }
         }
+
+        /** B399: the player's state now (its listener and the sender's tick): buffering, and its buffer ahead in ms. */
+        @Synchronized fun playerState(buffering: Boolean, bufferedAheadMs: Long) {
+            waiting = waitingForData(buffering, bufferedAheadMs)
+            if (waiting) waitedSinceByte = true
+        }
+
+        @Synchronized fun waiting(): Boolean = waiting
 
         @Synchronized fun firstPicture(nowMs: Long) { if (firstPictureMs < 0L) firstPictureMs = nowMs - startedAtMs }
         @Synchronized fun firstPictureMs(): Long = firstPictureMs
@@ -120,20 +139,24 @@ object MovieReport {
                 add(reads, linkedMapOf("at_ms" to nowMs, "kind" to "reopen_behind", "behind_bytes" to readEnd - position))
             }
             openAt = nowMs; openPos = position; openLen = length; openBytes = 0L; lastByteAt = nowMs; gapNoted = false
+            waitedSinceByte = waiting
         }
 
         @Synchronized fun readBytes(nowMs: Long, n: Long) {
             if (openAt < 0L) return
-            if (lastByteAt >= 0L && nowMs - lastByteAt >= READ_GAP_MS && !gapNoted) {
+            if (lastByteAt >= 0L && nowMs - lastByteAt >= READ_GAP_MS && !gapNoted && waitedSinceByte) {   // B399
                 add(reads, linkedMapOf("at_ms" to lastByteAt, "kind" to "read_gap", "ms" to nowMs - lastByteAt))
             }
             gapNoted = false
+            waitedSinceByte = waiting
             openBytes += n; bytes += n; lastByteAt = nowMs
             readEnd = maxOf(readEnd, openPos + openBytes)
         }
 
-        /** A read still open with no byte for [READ_GAP_MS] (looked at by the sender's tick): true = stalled now. */
-        @Synchronized fun readStalled(nowMs: Long): Boolean = openAt >= 0L && lastByteAt >= 0L && nowMs - lastByteAt >= READ_GAP_MS
+        /** A read still open with no byte for [READ_GAP_MS] (looked at by the sender's tick): true = stalled now.
+         *  B399: only while the player is waiting for data; a full buffer's pause in reading is not a stall. */
+        @Synchronized fun readStalled(nowMs: Long): Boolean =
+            waiting && openAt >= 0L && lastByteAt >= 0L && nowMs - lastByteAt >= READ_GAP_MS
 
         @Synchronized fun readClosed(nowMs: Long) {
             if (openAt < 0L) return

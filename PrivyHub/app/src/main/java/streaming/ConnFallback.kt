@@ -31,12 +31,21 @@ object ConnFallback {
 
     fun on(value: String?): Boolean = value?.trim() != "0"
 
+    /** B399 (queue DG): until a full buffer's pause is shown not to read as trouble on a device, the fallback is off by
+     *  default on the TV class (the TV box has the Tailscale app, so a probe would answer and move a healthy movie).
+     *  `1` turns it on there; `0` is off everywhere; elsewhere unset = on, as queue DF. */
+    fun onFor(value: String?, deviceClass: String?): Boolean = when (value?.trim()) {
+        "0" -> false
+        "1" -> true
+        else -> deviceClass != BuildIdentity.TV
+    }
+
     enum class Look { OK, NO_PEER, CALLS_FAILING, READ_STALLED, NOT_STARTED }
     enum class Act { NONE, PROBE_FALLBACK, TO_FALLBACK, TO_OWN }
 
     /** One second's look: the built-in node's word ("direct", "relayed", other = no peer, "" = not started), how long
      *  a movie's read has been seen stalled (-1 none; the read itself is "stalled" after MovieReport.READ_GAP_MS
-     *  without a byte), the calls failed in a row. Relayed is not trouble by itself (12-06: relayed spells played on). */
+     *  without a byte, B399: only while the player waits for data), the calls failed in a row. Relayed is not trouble by itself (12-06: relayed spells played on). */
     fun lookOf(conn: String, readStalledForMs: Long, failedCalls: Int): Look = when {
         conn.isEmpty() -> Look.NOT_STARTED
         conn != "direct" && conn != "relayed" -> Look.NO_PEER

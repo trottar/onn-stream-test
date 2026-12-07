@@ -305,7 +305,8 @@ class Switch:
                     pause_and_stop: Callable[[], Any] | None = None,
                     keep: Callable[[], Any] | None = None,
                     join: Callable[[Any, str], dict[str, Any]] | None = None,
-                    discard_aside: Callable[[], Any] | None = None) -> dict[str, Any] | None:
+                    discard_aside: Callable[[], Any] | None = None,
+                    pause_keep_aside_and_stop: Callable[[], Any] | None = None) -> dict[str, Any] | None:
         """None = the plugin goes on as with PRIVYHUB_CAST alone; else the answer. `live` is read only for a switch.
         The callables after `pause_keep_and_stop` are used only under their own lines (B356 / B357; B389's
         `discard_aside` only under SAVE_ASIDE)."""
@@ -324,10 +325,18 @@ class Switch:
         if action == "cast-switch":
             return self.switch(caller, live(), pause_keep_and_stop, pause_and_stop=pause_and_stop, keep=keep,
                                join=join)
-        if action == "cast-move" and self.inflight:             # B356: a move's kept save, remembered for Don't Save
-            out = self.b.move(caller, q("target"), live(), pause_keep_and_stop)
+        # B401 (SAVE_ASIDE): a move's kept save in the switch's own place too (`<state>.switch` and its own index), so
+        # neither a move nor a switch writes or removes the recovery index; its discards follow `aside_ids` as a
+        # switch's do. Without SAVE_ASIDE (or the plugin's keep): today's recovery save.
+        aside_move = self.save_aside and pause_keep_aside_and_stop is not None
+        if action == "cast-move" and (self.inflight or aside_move):   # B356: a move's kept save, kept for Don't Save
+            out = self.b.move(caller, q("target"), live(),
+                              pause_keep_aside_and_stop if aside_move else pause_keep_and_stop)
             if out.get("ok") and out.get("move") in self.b._requests:
-                self.kept[out["move"]] = self.b._requests[out["move"]]
+                if aside_move:
+                    self.aside_ids.add(out["move"])
+                if self.inflight:
+                    self.kept[out["move"]] = self.b._requests[out["move"]]
             return out
         # B366 (PRIVYHUB_SWITCH_INFLIGHT only): "Move it here" — a launch of the running game with take_over=1 from a
         # paired device that does not own it — is a switch: the moving word and the notice first, the warm hold, the

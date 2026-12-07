@@ -112,9 +112,9 @@ class B389Routing(unittest.TestCase):
         self.assertIn(("recovery_save",), r.emu.log)
         self.assertNotIn(("switch_save",), r.emu.log)
         r2 = rig(ASIDE)
-        r2.post(PHONE, "cast-move", target="dev-tab")             # a move (not a switch): today's recovery save
-        self.assertIn(("recovery_save",), r2.emu.log)
-        self.assertNotIn(("switch_save",), r2.emu.log)
+        r2.post(PHONE, "cast-move", target="dev-tab")             # a move under SAVE_ASIDE: since B401 (queue DG)
+        self.assertNotIn(("recovery_save",), r2.emu.log)         # its kept save is in the switch's own place too
+        self.assertIn(("switch_save",), r2.emu.log)
 
 
 # ---- B389: the files, on the real EmulatorManager ------------------------------------------------------------------

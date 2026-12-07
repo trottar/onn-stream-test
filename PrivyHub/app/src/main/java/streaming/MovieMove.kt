@@ -39,16 +39,30 @@ object MovieMove {
 
     fun enc(s: String): String = java.net.URLEncoder.encode(s, "UTF-8")
 
-    fun beatPath(src: String, movie: String, posMs: Long, state: String): String =
-        "/plugins/games/movie-beat?src=${enc(src)}&movie=${enc(movie)}&pos=${posMs.coerceAtLeast(0L)}&state=${enc(state)}"
+    /** B398: a movie call. The path names the action only; its fields (the source, the hash, the place) go in a
+     *  form body, so the hub's access row never carries anything that names a movie. */
+    data class Call(val path: String, val form: String)
 
-    fun movePath(target: String, kind: String, src: String, movie: String, posMs: Long): String =
-        "/plugins/games/movie-move?target=${enc(target)}&kind=${enc(kind)}&src=${enc(src)}&movie=${enc(movie)}" +
-            "&pos=${posMs.coerceAtLeast(0L)}"
+    fun beatCall(src: String, movie: String, posMs: Long, state: String): Call =
+        Call(BEAT_PATH, "src=${enc(src)}&movie=${enc(movie)}&pos=${posMs.coerceAtLeast(0L)}&state=${enc(state)}")
 
-    fun startedPath(request: String, ok: Boolean): String =
-        "/plugins/games/movie-started?request=${enc(request)}&answer=${if (ok) "started" else "failed"}"
+    fun moveCall(target: String, kind: String, src: String, movie: String, posMs: Long): Call =
+        Call(MOVE_PATH, "target=${enc(target)}&kind=${enc(kind)}&src=${enc(src)}&movie=${enc(movie)}" +
+            "&pos=${posMs.coerceAtLeast(0L)}")
 
+    fun startedCall(request: String, ok: Boolean): Call =
+        Call(STARTED_PATH, "request=${enc(request)}&answer=${if (ok) "started" else "failed"}")
+
+    /** B400: a movie's hash before it plays here (a long-press Play on): the range rows' hash of its catalog path,
+     *  the same as [MovieReport.movieHash] gives for its URL once it plays; "" when it is not a movie file. */
+    fun playOnHash(playbackType: String?, playbackPath: String?): String =
+        if (playbackType == "vod" && !playbackPath.isNullOrBlank())
+            MovieReport.movieHash("http://hub" + (if (playbackPath.startsWith("/")) "" else "/") + playbackPath)
+        else ""
+
+    const val BEAT_PATH = "/plugins/games/movie-beat"
+    const val MOVE_PATH = "/plugins/games/movie-move"
+    const val STARTED_PATH = "/plugins/games/movie-started"
     const val SWITCH_PATH = "/plugins/games/movie-switch"
     const val TARGETS_PATH = "/plugins/games/movie-targets"
 
@@ -72,12 +86,43 @@ object MovieMove {
 
     /** A pickup of a movie sent or moved here. */
     data class Pickup(val request: String, val kind: String, val src: String, val movie: String, val posMs: Long,
-                      val fromName: String, val text: String)
+                      val fromName: String, val text: String, val file: VodFile? = null)
 
     fun pickupFrom(reply: JSONObject?): Pickup? = reply?.optJSONObject("movie_pickup")?.let {
         Pickup(it.optString("request"), it.optString("kind"), it.optString("src"), it.optString("movie"),
-            it.optLong("pos_ms", 0L), it.optString("from_name"), it.optString("text"))
+            it.optLong("pos_ms", 0L), it.optString("from_name"), it.optString("text"), vodFileFrom(it))
     }?.takeIf { it.request.isNotEmpty() && it.src.isNotEmpty() }
+
+    /** B402: a movie file's place on the hub's media server, as a pickup or a Switch here answer hands it (the hub's
+     *  `playback`: type vod, port, path), or as the menu's catalog already has it. */
+    data class VodFile(val port: Int, val path: String)
+
+    fun vodFileFrom(o: JSONObject?): VodFile? = o?.optJSONObject("playback")?.let { vodFile(it.optString("type"),
+        it.optInt("port", 0), it.optString("path")) }
+
+    fun vodFile(type: String?, port: Int, path: String?): VodFile? =
+        if (type == "vod" && port in 1..65535 && !path.isNullOrBlank() && !path.contains("://"))
+            VodFile(port, if (path.startsWith("/")) path else "/$path") else null
+
+    /** B402: where a moved movie opens. A movie file whose place is known (the hub's answer first, else the menu's
+     *  catalog) opens at once at its place — the hub's `/sources/<id>/start` is sent beside it, not waited for (it was
+     *  465 ms of the proof's 3,154). Null: today's order (the start call first, then the player). */
+    fun openAtOnce(host: String, answer: VodFile?, catalog: VodFile?): String? {
+        if (host.isBlank()) return null
+        val f = answer ?: catalog ?: return null
+        return "http://$host:${f.port}${f.path}"
+    }
+
+    /** B402: the budget of a Switch here, from the press, per stage (written down, not enforced; only devices show
+     *  the times). The proof's emulator: told 20, start 485 (the start call), picture 3,154 — the player's open, the
+     *  file's head (217 ms), its tail (623 ms), a pause of 677 ms, the tail again (314 ms), the read at the place and
+     *  the first picture (about 820 ms). An ordinary start at 0 took 1.94 s by the same reads. */
+    val SWITCH_BUDGET_MS: List<Pair<String, Long>> = listOf(
+        "told" to 100L,            // the hub's answer (the press is told; the holder is told at its next beat)
+        "start" to 150L,           // the player given the file at its place (no start call waited for)
+        "open_head_tail" to 1_700L, // the player's own reads of the file's head and tail (its index) and their parse
+        "place_and_picture" to 1_050L, // the read at the place and the first picture
+    )
 
     /** The give-back (or a "moved" read at a beat). */
     data class Notice(val kind: String, val text: String, val request: String, val resume: Boolean, val src: String,

@@ -179,11 +179,14 @@ class B391B395DiagMoveTest {
 
     @Test
     fun b394_paths_carry_no_name() {
-        assertEquals("/plugins/games/movie-beat?src=s1&movie=0e019f1303ea&pos=0&state=playing",
-            MovieMove.beatPath("s1", "0e019f1303ea", -5L, "playing"))
-        assertEquals("/plugins/games/movie-move?target=c2&kind=move&src=s1&movie=0e019f1303ea&pos=61000",
-            MovieMove.movePath("c2", "move", "s1", "0e019f1303ea", 61_000L))
-        assertEquals("/plugins/games/movie-started?request=r1&answer=failed", MovieMove.startedPath("r1", false))
+        // B398 (queue DG): the fields travel in a form body; the path names the action only
+        assertEquals(MovieMove.Call("/plugins/games/movie-beat", "src=s1&movie=0e019f1303ea&pos=0&state=playing"),
+            MovieMove.beatCall("s1", "0e019f1303ea", -5L, "playing"))
+        assertEquals(MovieMove.Call("/plugins/games/movie-move",
+            "target=c2&kind=move&src=s1&movie=0e019f1303ea&pos=61000"),
+            MovieMove.moveCall("c2", "move", "s1", "0e019f1303ea", 61_000L))
+        assertEquals(MovieMove.Call("/plugins/games/movie-started", "request=r1&answer=failed"),
+            MovieMove.startedCall("r1", false))
     }
 
     @Test

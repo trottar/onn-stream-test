@@ -25,6 +25,26 @@ about adb. A movie is named in every record only by its 12-hex hash; a device by
   user's other chat. **No `debug.privyhub.*` property set anywhere** (each new one is on unless `0`):
   `rebuild_not_yet`, `fall_back_after_ask`, `device_health`, `movie_report`, `movie_move`, `conn_fallback`.
 
+- **Queue DG (inserted) — the outside first, and the guard.** The run begins only when **the overlay's relay and a
+  time server both answer on the hub**: `tailscale status --json` shows the hub's own relay (its `Self` has a relay and
+  `Online` true), and `timedatectl show-timesync -p NTPMessage -p PollIntervalUSec` shows a server's answer whose
+  receive time is inside one poll interval of now (both read without sudo; no address written down; "answered" or
+  "not"). Either not: no start, said, and asked again later. If either goes unanswered
+  for more than 5 minutes once the run is going, the run stops at once: `python3 tools/proof_guard.py stop-now --dir <D>`, and the
+  guard's own end does the rest (below). `HUB_DOWN_2026-12-06.md` is why.
+- **Queue DG (inserted) — the guard before the restart.** `python3 tools/proof_guard.py start --dir <D> --limit-min 120
+  --dropin <the proof drop-in> --pairings <paired_devices.json> --pairings-copy <the copy>` reads the last run's
+  rows first (and refuses while one fired and did not finish); then `setsid nohup python3 tools/proof_guard.py watch --dir <D> &`.
+  Each thing the run starts is registered the moment it starts (`register --kind emulator|pid|device`); **every step
+  below begins with `beat`**, and any wait over a minute is `wait --seconds N`. At the run's own end, `end` (the
+  guard changes nothing). If the runner goes quiet for 10 minutes or the limit passes, the guard ends the movie and
+  the game the ordinary way, the emulator, its adb server, every scripted device, sink and watcher, writes the
+  pairings back, moves the drop-in off, daemon-reloads and restarts the companion once — never while a real device
+  plays or watches. Its rows (`guard_actions.jsonl`) are read at the next run's start. **No movie is ever left
+  playing unattended: a movie a check starts is stopped by that check.**
+- **Queue DG (inserted) — the before-checks add** `tests/b397_dg` (the guard and B398-B402's hub tests) and the JVM
+  `B398B402MovieTest` and queue DG's app tests → OK; and `debug.privyhub.main_watchdog` among the properties never set.
+
 ## Part one — nobody at a TV
 1. **ONE proof drop-in** `move-anything-proof.conf`: `PRIVYHUB_DEVICE_HEALTH=1`, `PRIVYHUB_MOVIE_REPORT=1`,
    `PRIVYHUB_ROWS_MORE=1`, `PRIVYHUB_MOVIE_MOVE=1` (MOVIE_MOVE needs the kept PRIVYHUB_CAST); `daemon-reload`, **one
@@ -71,8 +91,29 @@ about adb. A movie is named in every record only by its 12-hex hash; a device by
    chosen). (g) **Never the game's owner:** a game on the emulator, a movie moved to it → refused "playing a game";
    `cast-status` owner unchanged throughout. **The emulator cannot judge the 3 s or the place on a real picture**
    (queue DC's own word on its decoder): part two does.
+   **Queue DG (inserted) — the movie moves of 12-06 that never ran, and DG's checks:**
+   (b), (d), (e), (f) and (g) above, as written. **B398:** after every movie call of (a)-(g), the companion's access
+   rows of `movie-*` are grepped for the movie's hash, its source id, its file's name and year: none (each row is the
+   action and ` ms=N` only). **B400:** every `movie_move` row's `movie` is the 12-hex hash of its `vod_range` rows —
+   including (a)'s Play on and (c)'s Switch here — never `unknown`. **B402:** (c)'s logcat stage line, and whether the
+   pickup and the Switch here answer carried the file's place (the emulator opened it without a start call first:
+   `start_ms` under 150); the emulator's 3 s is not the judgement. **B403:** with a movie target present, STOP stops
+   at once with no question; **Move to <S1>** is its own control beside STOP, reached with the arrows; with S1 gone
+   from the menu it is not shown. The movie a check starts is stopped by the check.
 9. **B388 on the emulator:** every warm join's `switch join stall` with `decoder_may_give_way`; no fall-back sooner
    than 1.0 s after the join's last ask; a rebuilt decoder with no frame is "not yet" for 300 ms (no ask inside it).
+   **Queue DG (inserted) — B392's 10-s cut** (6 above, never made on 12-06): made, with its rows. **B399:** in the
+   3-minute movie of 6 (uncut), `read_gap` rows **0** and no `read_stalled` fallback ask (the player's buffer full is
+   not trouble); in the 10-s cut, `read_gap` and a stall only while the player buffers. **B404:** the emulator in
+   front with a movie playing and nobody touching it for 10 minutes (the screen allowed to sleep): one `device_health`
+   beat a minute (10 ± 1), then the movie stopped by the check. **B401:** the task's own Move to (3's) and every move
+   of 8: **the recovery index is never written or removed** (the file watcher on
+   `data/games/retroarch/privyhub_recovery_save.json`, 0.1 s), and each move's kept save is the switch's own
+   `<state>.switch` with `privyhub_switch_save.json`, dropped at its done or RESUME.
+   **Queue DG (inserted) — the ordinary evening, like for like** (as 12-06's prompt 6): both passes, every line on and
+   the four properties `0`, are read by **the same `PrivyHub-Watchdog` log line** (`debug.privyhub.main_watchdog` left
+   unset in both: on), the over-100-ms holds a minute side by side; the beats' own counts are not compared across
+   passes. The `SQLiteConnection … was leaked` line counted in both passes.
 10. **The drop-in out**, unless the user's own words on the read line name lines to keep: moved to
     `~/privyhub_dropins_off/`, one restart while nobody plays, the count back. A line is kept only by those words and
     only with its own check met: DEVICE_HEALTH ← 5; MOVIE_REPORT ← 6; ROWS_MORE ← 7; MOVIE_MOVE ← 8 (a)-(g). B390 stays
@@ -96,4 +137,7 @@ only gate: a game starts and shows a picture; a movie starts and plays — no pe
    (`connection.in_use`, its changes with times); any fallback change (`fallback_tailscale_app` / `fallback_own`)
    with its time and why, and whether the picture stalled across it. **The TV box's `cpu.app_pct_one_core` from the
    beats: under 1% of one core is B391's own bar** — the JVM measure is not the TV box's. The user's word at the end.
+   **Queue DG (inserted):** `conn_fallback` stays unset on the TV box for this part (B399: unset is off on the TV
+   class), unless the user asks for the fallback check; then `debug.privyhub.conn_fallback=1` for it alone, and the
+   20 minutes read for `read_stalled` asks with the player's buffer: none while it holds more than 3 s.
 5. The drop-in out as in part one's 10 (unless kept by the user's words); the hashes the same.

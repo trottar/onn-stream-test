@@ -1,0 +1,11 @@
+# B405 (queue DG): starts hub-selfheal.service once a minute. NOT installed by any session.
+[Unit]
+Description=Hub self-heal (B405), once a minute
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

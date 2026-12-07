@@ -1950,6 +1950,31 @@ if (os.environ.get("PRIVYHUB_DEVICE_HEALTH", "").strip() == "1"
 
 CONTROLLER = PrivyHubController()
 
+
+def movie_playback_of_source(source_id: str) -> dict[str, Any] | None:
+    """B402 (read only under PRIVYHUB_MOVIE_MOVE): a catalog movie file's place on the media server (the same
+    `playback` the catalog and `/sources/<id>/start` already give the app); None for anything else."""
+    try:
+        playback = CONTROLLER.catalog.get_source(source_id).get("playback") or {}
+    except Exception:
+        return None
+    if playback.get("type") != "vod" or not playback.get("path"):
+        return None
+    return {"type": "vod", "port": int(playback.get("port", DEFAULT_MEDIA_PORT)), "path": str(playback["path"])}
+
+
+def movie_hash_of_source(source_id: str) -> str:
+    """B400 (read only under PRIVYHUB_MOVIE_MOVE): a catalog source's movie as the range rows name it, the 12-hex hash
+    of its media path (`vod_log.opaque_id`); anything else "unknown". Never a name, path or the source id itself."""
+    try:
+        playback = CONTROLLER.catalog.get_source(source_id).get("playback") or {}
+        if playback.get("type") != "vod" or not playback.get("path"):
+            return "unknown"
+        import vod_log as _vod_log
+        return _vod_log.opaque_id(str(playback["path"]))
+    except Exception:
+        return "unknown"
+
 # B391 / B392: the status says which of the two lines is on (`diag`), only when one is
 if DEVICE_DIAG is not None:
     _controller_status_without_diag = CONTROLLER.status
@@ -2574,6 +2599,26 @@ class PrivyHubRequestHandler(
                         },
                     )
                     return
+
+                # B398: a movie call's fields (its source, hash, place) come in a form body, so the access row (the
+                # request line) shows the action only. Only while the games plugin runs PRIVYHUB_MOVIE_MOVE; absent:
+                # no body read, today byte for byte.
+                if (
+                    plugin_id == "games"
+                    and getattr(plugin, "_movie_moves", None) is not None
+                ):
+                    _mm_mod = sys.modules.get("movie_move")
+                    if plugin._movie_moves.hash_of is None:   # B400: the rows name a movie by its hash
+                        plugin._movie_moves.hash_of = movie_hash_of_source
+                    if plugin._movie_moves.playback_of is None:   # B402: a movie file opened at once
+                        plugin._movie_moves.playback_of = movie_playback_of_source
+                    if _mm_mod is not None and action in _mm_mod.ACTIONS:
+                        try:
+                            parsed = parsed._replace(query=_mm_mod.query_with_body(
+                                parsed.query, self.headers, self.rfile))
+                        except ValueError as exc:
+                            self._send_json(400, {"ok": False, "error": str(exc)})
+                            return
 
                 _launch_t0 = __import__("time").monotonic()   # B90: the launch's wait, from the request
                 try:

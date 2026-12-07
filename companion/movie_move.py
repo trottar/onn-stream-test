@@ -61,6 +61,34 @@ HOLDER_NEEDS_UPDATE_WORDS = ("{name}'s PrivyHub needs updating before its movie 
 GIVE_BACK_WORDS = "{name} didn't start it. RESUME plays it here from where it was."
 
 
+BODY_MAX = 4096         # B398: a movie call's form body (source, hash, place) is small
+
+
+def query_with_body(raw_query: str, headers: Any, rfile: Any) -> str:
+    """B398: a movie call's fields travel in a form body (`application/x-www-form-urlencoded`), never in the URL the
+    access log keeps. The body's fields are joined in front of the URL's, so the body wins where both carry a key (the
+    handlers read the first value); an older build's URL fields still read. No body: the query as it came."""
+    raw_len = headers.get("Content-Length") if headers is not None else None
+    if raw_len in (None, "", "0"):
+        return raw_query
+    try:
+        length = int(raw_len)
+    except ValueError:
+        raise ValueError("Invalid Content-Length") from None
+    if length < 0 or length > BODY_MAX:
+        raise ValueError("Movie call body too large")
+    body = rfile.read(length).decode("utf-8")
+    if not body:
+        return raw_query
+    return body + ("&" + raw_query if raw_query else "")
+
+
+def movie_hash(movie: str) -> str:
+    """B400: a row's movie is its 12-hex hash, or "unknown" (never a name, path or source id)."""
+    m = (movie or "").strip().lower()
+    return m if len(m) == 12 and all(c in "0123456789abcdef" for c in m) else "unknown"
+
+
 def enabled(environ: Mapping[str, str]) -> bool:
     return (environ.get(FLAG_ENV) or "").strip() == "1"
 
@@ -114,6 +142,13 @@ class MovieMoves:
         self.plays: dict[str, _Play] = {}
         self.reqs: dict[str, _Req] = {}
         self.notices: dict[str, dict[str, Any]] = {}
+        # B400: the hub's own name for a source's movie (the range rows' 12-hex hash of its catalog path), set by the
+        # service; a device that sent no hash (a long-press Play on, an older build) is named by it all the same
+        self.hash_of: Callable[[str], str] | None = None
+        # B402: a movie file's place on the hub's media server (type, port, path), set by the service; handed to the
+        # device that starts it (a pickup, a Switch here) so it opens the file at once instead of waiting on
+        # `/sources/<id>/start` first. Answers only, never a row.
+        self.playback_of: Callable[[str], dict[str, Any] | None] | None = None
 
     # ---- helpers ------------------------------------------------------------------------------------------------
 
@@ -127,6 +162,30 @@ class MovieMoves:
             self._log("movie_move", **row)
         except Exception:
             pass
+
+    def _hash(self, movie: str, src: str) -> str:
+        h = movie_hash(movie)
+        if h == "unknown" and src and self.hash_of is not None:
+            try:
+                h = movie_hash(self.hash_of(src))
+            except Exception:
+                h = "unknown"
+        return h
+
+    def _playback(self, src: str) -> dict[str, Any] | None:
+        if not src or self.playback_of is None:
+            return None
+        try:
+            pb = self.playback_of(src)
+        except Exception:
+            return None
+        if not isinstance(pb, dict) or pb.get("type") != "vod" or not pb.get("path"):
+            return None
+        try:
+            port = int(pb.get("port") or 0)
+        except (TypeError, ValueError):
+            return None
+        return {"type": "vod", "port": port, "path": str(pb["path"])} if port > 0 else None
 
     def _seen(self, cid: str) -> Any:
         return self.b._seen.get(cid)
@@ -238,6 +297,9 @@ class MovieMoves:
                                          "pos_ms": req.pos_ms, "from_name": req.from_name,
                                          "text": (f"Moved from {req.from_name}" if req.kind == "move"
                                                   else f"Sent from {req.from_name}")}
+                pb = self._playback(req.src)          # B402 (absent: no key)
+                if pb is not None:
+                    reply["movie_pickup"]["playback"] = pb
             note = self.notices.get(cid)
             if note is not None and self._clock() - note["at"] <= NOTICE_S:
                 reply["movie_notice"] = {k: v for k, v in note.items() if k != "at"}
@@ -281,7 +343,7 @@ class MovieMoves:
         except ValueError:
             pos_ms = 0
         self.plays[cid] = _Play(self._name(cid) if caller.name == "" else caller.name, self._cls(cid), src[:200],
-                                movie if len(movie) == 12 else "unknown", pos_ms, self._clock(), state != "paused")
+                                self._hash(movie, src), pos_ms, self._clock(), state != "paused")
         return out
 
     def targets(self, caller: Any) -> dict[str, Any]:
@@ -330,7 +392,7 @@ class MovieMoves:
         except ValueError:
             pos_ms = 0
         req = _Req(secrets.token_hex(6), kind, cid, caller.name, self._cls(cid), target, name, self._cls(target),
-                   src[:200], movie if len(movie) == 12 else "unknown",
+                   src[:200], self._hash(movie, src),
                    start_position(pos_ms, 0.0, False) if kind == "move" else pos_ms, t0)
         self.reqs[req.id] = req
         if kind == "move":
@@ -363,9 +425,13 @@ class MovieMoves:
         self.notices[holder_id] = {"kind": "moved", "text": f"Moved to {caller.name or 'another device'}",
                                    "request": req.id, "at": self._clock()}
         self._row("movie_started", req, pos_ms=pos, beat_age_ms=int((self._clock() - p.at) * 1000))
-        return {"ok": True, "plugin": "games", "movie_move": req.id, "kind": "switch", "src": p.src,
-                "movie": p.movie, "pos_ms": pos, "from_name": p.name, "text": f"Switching here from {p.name}…",
-                "bound_s": START_S}
+        out = {"ok": True, "plugin": "games", "movie_move": req.id, "kind": "switch", "src": p.src,
+               "movie": p.movie, "pos_ms": pos, "from_name": p.name, "text": f"Switching here from {p.name}…",
+               "bound_s": START_S}
+        pb = self._playback(p.src)                    # B402 (absent: no key)
+        if pb is not None:
+            out["playback"] = pb
+        return out
 
     def started(self, caller: Any, request: str, answer: str) -> dict[str, Any]:
         req = self.reqs.get(request)

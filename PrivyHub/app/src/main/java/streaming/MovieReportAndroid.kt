@@ -77,6 +77,7 @@ object MovieReportAndroid {
             override fun onPlaybackStateChanged(state: Int) {
                 val now = System.currentTimeMillis()
                 positionMs = player()?.currentPosition ?: positionMs
+                noteWaiting(player(), state)      // B399
                 when (state) {
                     Player.STATE_BUFFERING -> record.buffering(now, positionMs)
                     Player.STATE_READY -> record.ready(now)
@@ -93,6 +94,16 @@ object MovieReportAndroid {
             }
         }
 
+        /** B399: buffering, or ready with under 3 s ahead = waiting for data; idle or ended = not reading at all. Main
+         *  thread (the player's own). */
+        private fun noteWaiting(p: ExoPlayer?, state: Int) {
+            when (state) {
+                Player.STATE_BUFFERING -> record.playerState(true, -1L)
+                Player.STATE_READY -> record.playerState(false, p?.totalBufferedDuration ?: -1L)
+                else -> record.playerState(false, -1L)
+            }
+        }
+
         fun start() {
             DeviceHealthAndroid.noteScreen("movie")
             bg.post {
@@ -106,7 +117,11 @@ object MovieReportAndroid {
                 if (ended) return
                 val now = System.currentTimeMillis()
                 ConnFallbackAndroid.noteRead(record.readStalled(now))      // B395: a stalled read is its trouble too
-                activity.runOnUiThread { positionMs = player()?.currentPosition ?: positionMs }
+                activity.runOnUiThread {
+                    val p = player()
+                    positionMs = p?.currentPosition ?: positionMs
+                    if (p != null) noteWaiting(p, p.playbackState)      // B399: its buffer ahead, once a second
+                }
                 if (record.sendDue(now) && now - record.startedAtMs >= MovieReport.SEND_MS) send(false)
                 bg.postDelayed(this, 1_000L)
             }
