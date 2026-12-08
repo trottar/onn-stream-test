@@ -73,8 +73,10 @@ the name out of `tools/e1_suite.py` `ADOPTED`. Each record names its exceptions;
 
 **The client.**
 - **The devices' builds (B344, 2026-12-05, from the records only; supersedes the E line and the 2026-11-30 table below):**
-  - the TV box (the onn): **`768e26bb…`**, `da340162` / 413, armeabi-v7a — installed and read back 2026-12-05 00:02Z, kept on
-    the user's word (`evidence/CAST_SITTING_2_2026-12-04.md` items 2 and 9; the pin moved in its three places);
+  - the TV box (the onn): **`924e1a05…`**, `770c9b23` / 445, armeabi-v7a — built from HEAD and installed over the app
+    (`adb install -r`) 2026-12-08 06:06:51Z, read back equal over adb (`evidence/MOVE_ON_2026-12-08.md`); its settings kept,
+    no `debug.privyhub.*` property set; **the pin not moved** (still `768e26bb…` / `da340162`, kept on the user's word
+    2026-12-05, `evidence/CAST_SITTING_2_2026-12-04.md` items 2 and 9);
   - the phone and the tablet: **`aff5adae…`**, `70443fa7` / 443, arm64-v8a — built 2026-12-08
     (`evidence/G6_BUILD_70443fa7_2026-12-08.md`), installed by the user by file, read back 05:59Z (the phone) and
     06:00Z (the tablet) from the hub's decoder-session reports (`app_version` 70443fa7 / 443) and their streams'
@@ -96,6 +98,7 @@ the name out of `tools/e1_suite.py` `ADOPTED`. Each record names its exceptions;
   | the tablet | `0a631e79…` candidate (1.0 / 1) | **C `7e244f82…`** (60cfd801 / 357) | its 01:55Z report (`app_version` 60cfd801); c1–c14 13 met, c4 not (292 ms), kept on the user's "Keep" | `…/one_build_previous/tablet_0a631e79_app-debug.apk` (by uninstall + re-pair only) |
   | the phone | `751b8e01…` (eaacd12f / 423), its 00:49Z heartbeat and report | **`aff5adae…` (70443fa7 / 443), no `debug.privyhub.*` property set** | its 05:59Z row (`app_version` 70443fa7, decoder report 05:59:49Z; heartbeat `apk_sha256` `aff5adae…`) | a newer build (no file way back) |
   | the tablet | ff6245c3 / 412, its 00:43Z report (that row carries no hash; no heartbeat from it) | **`aff5adae…` (70443fa7 / 443), no `debug.privyhub.*` property set** | its 06:00Z row (`app_version` 70443fa7, decoder report 06:00:36Z; heartbeat `apk_sha256` `aff5adae…`) | a newer build (no file way back) |
+  | the TV box | `768e26bb…` (da340162 / 413), read over adb 06:05Z, no `debug.privyhub.*` property set, its own connection | **`924e1a05…` (770c9b23 / 445), armeabi-v7a, no `debug.privyhub.*` property set** | `adb install -r` "Success" 06:06:51Z; one path, sha256 read back `924e1a05…`, versionName 770c9b23 / 445 (`evidence/MOVE_ON_2026-12-08.md`) | `PrivyHub/app/build/cast_sitting_da340162/PrivyHub-da340162-armeabi-v7a.apk` (`768e26bb…`, `adb install -r -d`) |
 
   The tablet can take D by file from `PrivyHub/app/build/one_build_2cf187c6/` (through the tablet chat) whenever convenient.
 
