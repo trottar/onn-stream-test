@@ -43,7 +43,7 @@ object BuildIdentity {
         "debug.privyhub.mapping_picture",
         "debug.privyhub.conn_fallback",   // B395: the Tailscale app as the own connection's fallback (0 = none; B399: unset on the TV class = none, 1 = on)
         "debug.privyhub.decoder",   // B330: the software decoder at every start (debug only)
-        "debug.privyhub.movie_move",   // B394: a movie moves between devices like a game (0 = none); B417-B419: the lines' rows, STOP one press (0 = as before)
+        "debug.privyhub.movie_move",   // B394: a movie moves between devices like a game (0 = none); B417-B419: the lines' rows, STOP one press; B423: Move to inside STOP's box (0 = as before)
         "debug.privyhub.movie_report",   // B392: a movie's own record to the hub (0 = none)
         "debug.privyhub.n64_card_top",
         "debug.privyhub.hand_notice",   // B383: a close on a notice hands the notice to the menu's first frame (0 = none)

@@ -67,6 +67,7 @@ import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import com.safeiot.privyhub.streaming.MovieStopBox.Place as MovieStopPlace
 
 
 @UnstableApi
@@ -686,8 +687,8 @@ class MainActivity : AppCompatActivity() {
             if (gameSessionActive && !com.safeiot.privyhub.streaming.PlayingLines.stopStopsMovie(movieMovePropertyOn,
                     player != null)) {
                 showGameEndDialog()
-            } else {   // B403: STOP stops at once (Move to <name> has its own control beside it)
-                stopPlaybackAndRemoteSource()
+            } else {   // B403: STOP stops at once; B423: a movie playing here with a target: its box (Move to inside)
+                movieStopPressed()
             }
         }
 
@@ -17649,7 +17650,7 @@ private fun requestGameStateAction(
         movieMoveBeating = true
         castHandler.removeCallbacks(movieMoveBeat)
         castHandler.post(movieMoveBeat)
-        movieMoveTargetsStart()   // B403: the Move to control beside STOP
+        movieMoveTargetsStart()   // B403 / B423: the targets read while a movie plays (STOP's box holds Move to)
     }
 
     private val movieMoveBeat: Runnable = object : Runnable {
@@ -17704,74 +17705,41 @@ private fun requestGameStateAction(
         android.widget.Toast.makeText(this, text, android.widget.Toast.LENGTH_LONG).show()
     }
 
-    private fun movieMoveReadTargets(host: String): Pair<List<Pair<String, String>>, List<String>> {
+    private fun movieMoveReadTargets(host: String): Pair<List<Cast.Target>, List<String>> {
         val r = JSONObject(httpPost("http://$host:$CONTROL_PORT${com.safeiot.privyhub.streaming.MovieMove.TARGETS_PATH}"))
         val can = r.optJSONArray("targets")
         val cannot = r.optJSONArray("unable")
         val ok = (0 until (can?.length() ?: 0)).mapNotNull { i ->
-            can?.optJSONObject(i)?.let { it.optString("id") to it.optString("name", "a paired device") }
-        }.filter { it.first.isNotEmpty() }
+            can?.optJSONObject(i)?.let {   // B423: with its class, so Move to names a TV as the game does
+                Cast.Target(it.optString("id"), it.optString("name", "a paired device"), it.optString("class"))
+            }
+        }.filter { it.id.isNotEmpty() }
         val why = (0 until (cannot?.length() ?: 0)).mapNotNull { i -> cannot?.optJSONObject(i)?.optString("text") }
             .filter { it.isNotEmpty() }
         return ok to why
     }
 
-    // ---- B403 (queue DG, under debug.privyhub.movie_move): STOP is one press; Move to <name> is its own control --------
-    private var movieMoveButton: Button? = null
-    @Volatile private var movieMoveTargets: List<Pair<String, String>> = emptyList()
+    // ---- B403 (queue DG) / B423 (queue DJ), under debug.privyhub.movie_move: STOP's box holds Move to ------------------
+    // B423: the Move to button beside STOP is gone (it crammed the TV's top); a movie's Move to lives inside its STOP box
+    // as a game's lives inside its END box (MovieStopBox). The targets are still read while a movie plays.
+    @Volatile private var movieMoveTargets: List<Cast.Target> = emptyList()
     private var movieMoveTargetsLookAt = -1L
-
-    /** The Move to control, made once beside STOP in the top bar (the remote's arrows reach it from STOP). */
-    private fun movieMoveButtonView(): Button? {
-        movieMoveButton?.let { return it }
-        val bar = stopButton.parent as? ViewGroup ?: return null
-        val b = Button(this).apply {
-            textSize = 15f
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            isAllCaps = false
-            background = stopButton.background?.constantState?.newDrawable()?.mutate()
-            setTextColor(stopButton.textColors)
-            isFocusable = true
-            visibility = View.GONE
-            setOnClickListener { movieMoveMovePress() }
-        }
-        val lp = ViewGroup.MarginLayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, stopButton.layoutParams?.height
-            ?: ViewGroup.LayoutParams.WRAP_CONTENT)
-        bar.addView(b, bar.indexOfChild(stopButton) + 1, bar.generateLayoutParamsCompat(lp))
-        movieMoveButton = b
-        return b
-    }
-
-    private fun ViewGroup.generateLayoutParamsCompat(lp: ViewGroup.MarginLayoutParams): ViewGroup.LayoutParams =
-        if (this is android.widget.LinearLayout) android.widget.LinearLayout.LayoutParams(lp) else lp
-
-    private fun movieMoveDrawMoveButton() {
-        val c = com.safeiot.privyhub.streaming.MovieStopControls.controls(player != null && movieMoveBeating,
-            movieMoveOffered, movieMoveTargets.map { it.second })
-        val b = if (c.moveShown) movieMoveButtonView() else movieMoveButton
-        b ?: return
-        if (c.moveShown) {
-            if (b.text?.toString() != c.moveLabel) b.text = c.moveLabel
-            if (b.visibility != View.VISIBLE) b.visibility = View.VISIBLE
-        } else if (b.visibility != View.GONE) {
-            if (b.hasFocus()) stopButton.requestFocus()
-            b.visibility = View.GONE
-        }
-    }
+    private var movieStopBox: AlertDialog? = null
 
     private val movieMoveTargetsLook: Runnable = object : Runnable {
         override fun run() {
-            if (!movieMoveBeating || player == null) return
+            if (!movieMoveBeating || player == null) { movieStopBoxClose(); return }
             val now = android.os.SystemClock.uptimeMillis()
-            if (com.safeiot.privyhub.streaming.MovieStopControls.targetsLookDue(now, movieMoveTargetsLookAt)) {
+            val open = movieStopBox?.isShowing == true
+            if (open || com.safeiot.privyhub.streaming.MovieStopControls.targetsLookDue(now, movieMoveTargetsLookAt)) {
                 movieMoveTargetsLookAt = now
                 val host = getCompanionHost()
                 if (host.isNotBlank()) networkExecutor.execute {
                     val t = try { movieMoveReadTargets(host).first } catch (_: Exception) { emptyList() }
-                    runOnUiThread { movieMoveTargets = t; movieMoveDrawMoveButton() }
+                    runOnUiThread { movieMoveTargets = t; movieStopBoxRefresh() }
                 }
             }
-            castHandler.postDelayed(this, com.safeiot.privyhub.streaming.MovieStopControls.TARGETS_LOOK_MS)
+            castHandler.postDelayed(this, com.safeiot.privyhub.streaming.MovieStopBox.lookMs(open))
         }
     }
 
@@ -17784,20 +17752,68 @@ private fun requestGameStateAction(
     private fun movieMoveTargetsStop() {
         castHandler.removeCallbacks(movieMoveTargetsLook)
         movieMoveTargets = emptyList()
-        movieMoveDrawMoveButton()
+        movieStopBoxClose()   // B423: the box closes by itself when its movie ends here or is pulled away
     }
 
-    /** The Move to control pressed: one target, the move at once; several, the list first. STOP is never asked. */
-    private fun movieMoveMovePress() {
-        val targets = movieMoveTargets
-        if (targets.isEmpty() || player == null) { movieMoveDrawMoveButton(); return }
-        if (com.safeiot.privyhub.streaming.MovieStopControls.pressGoesAtOnce(targets.size)) {
-            movieMoveSend(targets[0].first, "move")
-        } else {
-            AlertDialog.Builder(this).setTitle("Move to")
-                .setItems(targets.map { it.second }.toTypedArray()) { _, i -> movieMoveSend(targets[i].first, "move") }
-                .setNegativeButton("Cancel", null).show()
+    /** B423: STOP with a movie playing here: the box (Move to inside), or at once with no device to take it. */
+    private fun movieStopPressed() {
+        when (com.safeiot.privyhub.streaming.MovieStopBox.onStop(movieMovePropertyOn, movieMoveOffered,
+                player != null && movieMoveBeating, movieMoveTargets)) {
+            com.safeiot.privyhub.streaming.MovieStopBox.StopPress.OPEN_BOX -> movieStopBoxShow()
+            else -> stopPlaybackAndRemoteSource()
         }
+    }
+
+    /** The movie's STOP box, the game's END box's twin: Move to (left), Cancel, Stop (right); the TV's focus on Stop. */
+    private fun movieStopBoxShow() {
+        val box = com.safeiot.privyhub.streaming.MovieStopBox
+        val buttons = box.buttons(movieMoveTargets) ?: run { stopPlaybackAndRemoteSource(); return }
+        val label = { place: com.safeiot.privyhub.streaming.MovieStopBox.Place -> buttons.first { it.place == place }.label }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(box.TITLE)
+            .setMessage(box.QUESTION)
+            .setPositiveButton(label(MovieStopPlace.POSITIVE)) { _, _ -> stopPlaybackAndRemoteSource() }
+            .setNegativeButton(label(MovieStopPlace.NEGATIVE), null)
+            .setNeutralButton(label(MovieStopPlace.NEUTRAL)) { _, _ ->
+                when (val p = box.press(MovieStopPlace.NEUTRAL, movieMoveTargets)) {
+                    is com.safeiot.privyhub.streaming.MovieStopBox.Press.MoveTo -> movieMoveSend(p.target.id, "move")
+                    // several: the game's own "Choose a device" list (castChooseThen), then the move
+                    is com.safeiot.privyhub.streaming.MovieStopBox.Press.Choose ->
+                        castChooseThen(p.targets) { movieMoveSend(it.id, "move") }
+                    else -> Unit
+                }
+            }
+            .create()
+        dialog.setOnShowListener {
+            if (box.firstFocus(castDeviceClass == com.safeiot.privyhub.streaming.BuildIdentity.TV) == MovieStopPlace.POSITIVE) {
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.requestFocus()
+            }
+        }
+        dialog.setOnDismissListener { if (movieStopBox === dialog) movieStopBox = null }
+        movieStopBox = dialog
+        dialog.show()
+        movieMoveTargetsStart()   // read every second while the box is open (a leaving target loses its button)
+    }
+
+    /** The targets read again with the box open: Move to's label as the game names it, or its button gone. */
+    private fun movieStopBoxRefresh() {
+        val d = movieStopBox ?: return
+        if (!d.isShowing) return
+        val b = d.getButton(AlertDialog.BUTTON_NEUTRAL) ?: return
+        val label = com.safeiot.privyhub.streaming.MovieStopBox.moveLabelAfter(movieMoveTargets)
+        if (label == null) {
+            if (b.hasFocus()) d.getButton(AlertDialog.BUTTON_POSITIVE)?.requestFocus()
+            b.visibility = View.GONE
+        } else {
+            if (b.text?.toString() != label) b.text = label
+            b.visibility = View.VISIBLE
+        }
+    }
+
+    private fun movieStopBoxClose() {
+        val d = movieStopBox ?: return
+        movieStopBox = null
+        if (d.isShowing) d.dismiss()
     }
 
     /** A movie's long-press (offered): Play on <name> (or the words of why none can). */
@@ -17805,7 +17821,7 @@ private fun requestGameStateAction(
         val host = getCompanionHost()
         if (host.isBlank()) return
         networkExecutor.execute {
-            val (targets, why) = try { movieMoveReadTargets(host) } catch (_: Exception) { emptyList<Pair<String, String>>() to emptyList() }
+            val (targets, why) = try { movieMoveReadTargets(host) } catch (_: Exception) { emptyList<Cast.Target>() to emptyList() }
             runOnUiThread {
                 if (targets.isEmpty()) {
                     android.widget.Toast.makeText(this, why.firstOrNull() ?: "No other device can play it now.",
@@ -17813,8 +17829,8 @@ private fun requestGameStateAction(
                     return@runOnUiThread
                 }
                 AlertDialog.Builder(this).setTitle("Play on")
-                    .setItems(targets.map { "Play on ${it.second}" }.toTypedArray()) { _, i ->
-                        movieMoveSend(targets[i].first, "play", node.id,
+                    .setItems(targets.map { "Play on ${it.name}" }.toTypedArray()) { _, i ->
+                        movieMoveSend(targets[i].id, "play", node.id,
                             com.safeiot.privyhub.streaming.MovieMove.playOnHash(node.playback?.type, node.playback?.path), 0L)
                     }
                     .setNegativeButton("Cancel", null).show()
