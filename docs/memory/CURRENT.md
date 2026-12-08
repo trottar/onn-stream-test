@@ -73,9 +73,9 @@ the name out of `tools/e1_suite.py` `ADOPTED`. Each record names its exceptions;
 
 **The client.**
 - **The devices' builds (B344, 2026-12-05, from the records only; supersedes the E line and the 2026-11-30 table below):**
-  - the TV box (the onn): **`fa0e23c6…`**, `75ddbd5f` / 455, armeabi-v7a — built from HEAD (queues DI-DL) and installed
-    over the app (`adb install -r`) 2026-12-08 19:14:48Z, read back equal over adb (`evidence/MOVE_ON_4_2026-12-08.md`);
-    before it `c92ecc9f…`, `ad8a179b` / 450 (10:12:43Z, `evidence/MOVE_ON_2_2026-12-08.md`); before that `924e1a05…`, `770c9b23` / 445 (06:06:51Z, `evidence/MOVE_ON_2026-12-08.md`); its settings kept,
+  - the TV box (the onn): **`d5f59565…`**, `f992e86c` / 458, armeabi-v7a — built from HEAD (queues DI-DM, B429) and installed
+    over the app (`adb install -r`) 2026-12-08 19:52:44Z, read back equal over adb (`evidence/MOVE_ON_5_2026-12-08.md`);
+    before it `fa0e23c6…`, `75ddbd5f` / 455 (19:14:48Z, `evidence/MOVE_ON_4_2026-12-08.md`); before that `c92ecc9f…`, `ad8a179b` / 450 (10:12:43Z, `evidence/MOVE_ON_2_2026-12-08.md`); before that `924e1a05…`, `770c9b23` / 445 (06:06:51Z, `evidence/MOVE_ON_2026-12-08.md`); its settings kept,
     no `debug.privyhub.*` property set; **the pin not moved** (still `768e26bb…` / `da340162`, kept on the user's word
     2026-12-05, `evidence/CAST_SITTING_2_2026-12-04.md` items 2 and 9);
   - the phone and the tablet: **`aff5adae…`**, `70443fa7` / 443, arm64-v8a — built 2026-12-08
@@ -102,6 +102,7 @@ the name out of `tools/e1_suite.py` `ADOPTED`. Each record names its exceptions;
   | the TV box | `768e26bb…` (da340162 / 413), read over adb 06:05Z, no `debug.privyhub.*` property set, its own connection | **`924e1a05…` (770c9b23 / 445), armeabi-v7a, no `debug.privyhub.*` property set** | `adb install -r` "Success" 06:06:51Z; one path, sha256 read back `924e1a05…`, versionName 770c9b23 / 445 (`evidence/MOVE_ON_2026-12-08.md`) | `PrivyHub/app/build/cast_sitting_da340162/PrivyHub-da340162-armeabi-v7a.apk` (`768e26bb…`, `adb install -r -d`) |
   | the TV box | `924e1a05…` (770c9b23 / 445), read over adb 10:12Z, no `debug.privyhub.*` property set, its own connection | **`c92ecc9f…` (ad8a179b / 450), armeabi-v7a, no `debug.privyhub.*` property set** | `adb install -r` "Success" 10:12:43Z; one path, sha256 read back `c92ecc9f…`, versionName ad8a179b / 450 (`evidence/MOVE_ON_2_2026-12-08.md`) | the first sitting's TV box build, 770c9b23 armeabi-v7a (`924e1a05…`), kept in its build folder (`adb install -r -d`) |
   | the TV box | `c92ecc9f…` (ad8a179b / 450), read over adb 19:14Z, no `debug.privyhub.*` property set, its own connection | **`fa0e23c6…` (75ddbd5f / 455), armeabi-v7a, no `debug.privyhub.*` property set** | `adb install -r` "Success" 19:14:48Z; one path, sha256 read back `fa0e23c6…`, versionName 75ddbd5f / 455 (`evidence/MOVE_ON_4_2026-12-08.md`) | the second sitting's first TV box build, ad8a179b armeabi-v7a (`c92ecc9f…`), kept in its build folder (`adb install -r -d`) |
+  | the TV box | `fa0e23c6…` (75ddbd5f / 455), read over adb 19:52Z, no `debug.privyhub.*` property set, its own connection | **`d5f59565…` (f992e86c / 458), armeabi-v7a, no `debug.privyhub.*` property set** | `adb install -r` "Success" 19:52:44Z; one path, sha256 read back `d5f59565…`, versionName f992e86c / 458 (`evidence/MOVE_ON_5_2026-12-08.md`) | the second sitting's second TV box build, 75ddbd5f armeabi-v7a (`fa0e23c6…`), kept in its build folder (`adb install -r -d`) |
 
   The tablet can take D by file from `PrivyHub/app/build/one_build_2cf187c6/` (through the tablet chat) whenever convenient.
 
