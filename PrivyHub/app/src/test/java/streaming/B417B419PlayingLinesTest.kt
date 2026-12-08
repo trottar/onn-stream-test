@@ -129,7 +129,7 @@ class B417B419PlayingLinesTest {
 
     @Test fun the_tv_draws_the_row_not_the_label_over_the_small_picture() {
         assertFalse(PlayingLines.gameLabelOverPicture(isTv = true, rowsShown = true))
-        assertTrue(PlayingLines.gameLabelOverPicture(isTv = false, rowsShown = true))   // the handheld's as before
+        assertFalse(PlayingLines.gameLabelOverPicture(isTv = false, rowsShown = true))  // B427 (queue DK): the handheld too
         assertTrue(PlayingLines.gameLabelOverPicture(isTv = true, rowsShown = false))
     }
 

@@ -45,6 +45,9 @@ object BuildIdentity {
         "debug.privyhub.decoder",   // B330: the software decoder at every start (debug only)
         "debug.privyhub.movie_move",   // B394: a movie moves between devices like a game (0 = none); B417-B419: the lines' rows, STOP one press; B423: Move to inside STOP's box (0 = as before)
         "debug.privyhub.movie_report",   // B392: a movie's own record to the hub (0 = none)
+        "debug.privyhub.move_fast",   // B424: the TV box's decoder warmed once while it is a target (0 = none)
+        "debug.privyhub.class_names",   // B425: a default device name shown as TV / Tablet / Phone, the form on the poll (0 = as before)
+        "debug.privyhub.tap_lane",   // B426: the menu's 1-s reads on their own thread, apart from the presses' requests (0 = one thread)
         "debug.privyhub.n64_card_top",
         "debug.privyhub.hand_notice",   // B383: a close on a notice hands the notice to the menu's first frame (0 = none)
         "debug.privyhub.not_owner_notice",   // B384: a not_owner in a move reads as the notice (0 = queue DD's words)

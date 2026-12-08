@@ -147,6 +147,16 @@ if (os.environ.get("PRIVYHUB_CAST") or "").strip() == "1":
 _switch = None
 if _cast is not None and (os.environ.get("PRIVYHUB_SWITCH") or "").strip() == "1":
     import switch as _switch
+# B424 (queue DK): a game's Move to the Switch here way, used only with SWITCH_SAVE_ASIDE, _ONE_CALL and _WARM all on
+# (`move_fast.on`). Absent any of them: nothing in it is called.
+_move_fast = None
+if _switch is not None:
+    import move_fast as _move_fast
+# B425 (queue DK): a default device name shown by its class word in the answers, only with PRIVYHUB_CLASS_NAMES=1 (and
+# CAST). Absent = today: nothing imported, nothing rewritten.
+_class_names = None
+if _cast is not None and (os.environ.get("PRIVYHUB_CLASS_NAMES") or "").strip() == "1":
+    import class_names as _class_names
 
 # B394 (queue DF): a movie moves between devices like a game, only with PRIVYHUB_MOVIE_MOVE=1 (and CAST). Absent = today.
 _movie_move = None
@@ -378,6 +388,10 @@ class GamesPlugin:
         # B346: the switch beside the broker (absent: none)
         self._switch = (_switch.Switch(self._cast_broker, self._recovery._log)
                         if _switch is not None and self._cast_broker is not None else None)
+        # B425: the names shown by class (absent: none)
+        self._class_names = (_class_names.Names(_class_names.pair_order_from(
+            Path.home() / ".config" / "privyhub" / "paired_devices.json"))
+            if _class_names is not None and self._cast_broker is not None else None)
         # B394: the movies' own broker beside the game's (absent: none)
         self._movie_moves = (_movie_move.MovieMoves(self._cast_broker, self._recovery._log)
                              if _movie_move is not None and self._cast_broker is not None else None)
@@ -3487,6 +3501,9 @@ class GamesPlugin:
                         getattr(_cast.current_caller(), "client_id", ""))
                 if _switch is not None and getattr(self, "_switch", None) is not None:   # B346 (absent: no key)
                     payload["cast"]["switch"] = self._switch.status_field(payload["cast"])   # B356: lines only
+                if _class_names is not None and getattr(self, "_class_names", None) is not None:   # B425 (absent: as is)
+                    payload["cast"] = self._class_names.rewrite(payload["cast"], self._cast_broker,
+                                                                getattr(_cast.current_caller(), "client_id", ""))
             return payload
 
         # B80: remember a PS2 title's patch toggles (read at its next launch)
@@ -3538,6 +3555,9 @@ class GamesPlugin:
                         getattr(_cast.current_caller(), "client_id", ""))
                 if _switch is not None and getattr(self, "_switch", None) is not None:   # B346 (absent: no key)
                     payload["cast"]["switch"] = self._switch.status_field(payload["cast"])   # B356: lines only
+                if _class_names is not None and getattr(self, "_class_names", None) is not None:   # B425 (absent: as is)
+                    payload["cast"] = self._class_names.rewrite(payload["cast"], self._cast_broker,
+                                                                getattr(_cast.current_caller(), "client_id", ""))
             return payload
 
 
@@ -3758,6 +3778,31 @@ class GamesPlugin:
         raw_query: str,
         client_ip: str,
     ) -> dict[str, Any]:
+        # B425 (PRIVYHUB_CLASS_NAMES only): the answer's default names shown by class; absent: today's call, as is
+        names = getattr(self, "_class_names", None) if _class_names is not None else None
+        if names is None:
+            return self._handle_post_request_today(action, raw_query, client_ip)
+        caller = _cast.current_caller()
+        if action == "cast-poll":
+            q = parse_qs(raw_query)
+            names.note_poll(caller.client_id, (q.get("form") or [""])[0], (q.get("class") or [""])[0])
+        try:
+            out = self._handle_post_request_today(action, raw_query, client_ip)
+        except RuntimeError as exc:
+            words = names.rewrite({"text": str(exc)}, self._cast_broker, caller.client_id)["text"]
+            if words == str(exc):
+                raise
+            raise RuntimeError(words) from exc
+        if action.startswith(("cast-", "movie-")) or action in ("launch", "stop", "native-stream-start"):
+            return names.rewrite(out, self._cast_broker, caller.client_id)
+        return out
+
+    def _handle_post_request_today(
+        self,
+        action: str,
+        raw_query: str,
+        client_ip: str,
+    ) -> dict[str, Any]:
         query = parse_qs(
             raw_query,
             keep_blank_values=False,
@@ -3889,6 +3934,18 @@ class GamesPlugin:
                 # B336: the same title moving to this device joins the kept, paused game -- no second emulator, no
                 # restart, no slot load (the manager refuses a second start while a game runs: the proof's case 7)
                 if verdict in ("move", "join"):
+                    # B424: a move that took the switch's way joins as a switch does (the pads re-aimed, the held
+                    # stream left for the warm start); absent the three lines: today's join
+                    _mj_id = (_move_fast.fast_join(getattr(self, "_switch", None), cast_caller)
+                              if verdict == "join" and _move_fast is not None else None)
+                    if _mj_id:
+                        _mj_t0 = time.monotonic()
+                        _joined = self._cast_join(cast_caller, requested_id, client_ip, owns_now=False, reaim=True)
+                        _move_fast.joined(self._switch, _mj_id)
+                        _parts, self._switch.join_parts = self._switch.join_parts, {}
+                        self._recovery._log("switch", step="move_join", request=_mj_id, ok=True,
+                                            ms=int((time.monotonic() - _mj_t0) * 1000), **_parts)
+                        return _joined
                     return self._cast_join(cast_caller, requested_id, client_ip, owns_now=verdict == "move")
             if live and requested_id and live.get("game_id") != requested_id:
                 self._end_live_session()
@@ -4660,6 +4717,15 @@ class GamesPlugin:
                     ) from exc
             else:
                 paused = game_status
+            # B424: the owner going to its menu while another device can take the game: the stream held warm (the
+            # three switch lines only; absent, or no device able to take it: today's stop)
+            if _move_fast is not None and _cast is not None:
+                _held = _move_fast.menu_hold(getattr(self, "_switch", None), self._native_stream,
+                                             _cast.current_caller(), paused)
+                if _held is not None:
+                    _held["game_session"] = paused
+                    _held["paused"] = bool(paused.get("paused", False))
+                    return _held
             try:
                 payload = self._native_stream.stop()
                 payload["game_session"] = paused

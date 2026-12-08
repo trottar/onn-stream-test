@@ -217,6 +217,8 @@ object DeviceHealthAndroid {
         // the main thread and frames
         o.put("main_thread", stalls.take())
         o.put("frames", frames.take())
+        // B426 (queue DK): the menu's minute — draws, rebuilds, polls and the slowest press's wait (none counted: none)
+        MenuCounters.takeJson()?.let { o.put("menu", it) }
         // heat
         val heat = JSONObject()
         val ts = thermal ?: ThermalSampler(app).also { thermal = it }

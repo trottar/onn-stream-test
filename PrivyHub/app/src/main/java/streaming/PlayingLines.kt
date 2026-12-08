@@ -92,10 +92,16 @@ object PlayingLines {
 
     // ---- B419: the rows' layout --------------------------------------------------------------------------------
 
-    /** The game's own label over its picture shows "Playing on <name>" / SWITCH HERE as before on a handheld (a tap on
-     *  the picture still switches); on the TV the row is the one control (one focus stop), so the label is not
-     *  drawn over the small picture there. */
-    fun gameLabelOverPicture(isTv: Boolean, rowsShown: Boolean): Boolean = !(isTv && rowsShown)
+    /** B419 drew the label over the small picture on a handheld beside the row; B427 (queue DK): with the row shown,
+     *  the row is the one place that says it and the one place to press, on every device class, so the label is not
+     *  drawn over the small picture on any ([isTv] kept for the callers; it no longer changes the answer). */
+    @Suppress("UNUSED_PARAMETER")
+    fun gameLabelOverPicture(isTv: Boolean, rowsShown: Boolean): Boolean = !rowsShown
+
+    /** B427: the small picture's box while the game plays on another device and its row is shown: not drawn when
+     *  there is no picture in it (it was a large dark box holding the row's words again); back when the picture is. */
+    fun previewBoxShown(gameElsewhere: Boolean, rowsShown: Boolean, hasPicture: Boolean): Boolean =
+        !(gameElsewhere && rowsShown && !hasPicture)
 
     /** The rows: shown when there is a line and the player is not full screen. */
     fun rowsShown(lines: List<Line>, fullscreen: Boolean): Boolean = lines.isNotEmpty() && !fullscreen

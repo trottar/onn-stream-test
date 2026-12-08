@@ -329,6 +329,12 @@ class Switch:
         # neither a move nor a switch writes or removes the recovery index; its discards follow `aside_ids` as a
         # switch's do. Without SAVE_ASIDE (or the plugin's keep): today's recovery save.
         aside_move = self.save_aside and pause_keep_aside_and_stop is not None
+        # B424 (SAVE_ASIDE, ONE_CALL and WARM together): a move the switch's way — the pause and the hold inside the
+        # broker's lock, the kept save beside it in the switch's own place (`move_fast.py`). Else as before.
+        if (action == "cast-move" and self.save_aside and self.one_call and self.warm is not None
+                and pause_and_stop is not None and keep is not None):
+            import move_fast as _move_fast      # noqa: PLC0415
+            return _move_fast.move(self, caller, q("target"), live(), pause_and_stop, keep)
         if action == "cast-move" and (self.inflight or aside_move):   # B356: a move's kept save, kept for Don't Save
             out = self.b.move(caller, q("target"), live(),
                               pause_keep_aside_and_stop if aside_move else pause_keep_and_stop)

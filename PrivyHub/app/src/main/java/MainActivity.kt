@@ -135,8 +135,15 @@ class MainActivity : AppCompatActivity() {
     private var preserveFullscreenOnNextPlayback =
         false
 
+    // B426 (queue DK): each press's request timed from queued to answered for the health beat (device_health only)
     private val networkExecutor: ExecutorService =
-        Executors.newSingleThreadExecutor()
+        com.safeiot.privyhub.streaming.MenuCounters.presses(Executors.newSingleThreadExecutor())
+
+    // B426: the menu's 1-s reads on their own thread (debug.privyhub.tap_lane=0: the presses' one thread, as before)
+    private val pollExecutor: ExecutorService by lazy {
+        if (com.safeiot.privyhub.streaming.MenuCounters.tapLaneFromSystem()) Executors.newSingleThreadExecutor()
+        else networkExecutor
+    }
 
     /*
      * TV-state push/pull operations can wait on the Linux companion for
@@ -16041,6 +16048,9 @@ private fun requestGameStateAction(
 
         val hasPausedFrame =
             loadGamePausedFrame()
+        gamePausedFrameShown = hasPausedFrame   // B427: the box comes back with its picture
+        if (playingLinesHidBox) playingLinesHidBox = false   // B427: this draw made the box visible again
+        com.safeiot.privyhub.streaming.MenuCounters.counts.menuDrawn()   // B426
 
         castBarKey = castOwnerKey   // B356: the owner word this bar shows
         // B346: another device's game shows "Playing on <name>" / SWITCH HERE; B359: with the in-flight hub, over the
@@ -16055,6 +16065,7 @@ private fun requestGameStateAction(
             } else {
                 View.GONE
             }
+        if (drawn.labelShown) com.safeiot.privyhub.streaming.MenuCounters.counts.bannerDrawn()   // B426
 
         gameSessionPreview.isEnabled =
             gameSessionActive
@@ -17444,7 +17455,31 @@ private fun requestGameStateAction(
     private var playingLinesMovies: List<com.safeiot.privyhub.streaming.MovieMove.Playing> = emptyList()
     private var playingLinesKey = ""
 
+    // B425 (queue DK): default names shown by class, this device's form on its poll
+    private val classNamesOn: Boolean by lazy { com.safeiot.privyhub.streaming.ClassNames.fromSystem() }
+    private val classNamesForm: String by lazy {
+        com.safeiot.privyhub.streaming.ClassNames.ownForm(
+            castDeviceClass == com.safeiot.privyhub.streaming.BuildIdentity.TV,
+            resources.configuration.smallestScreenWidthDp)
+    }
+    // B427: the small picture's box hidden by the rows (put back when they no longer hide it); the card's last picture
+    private var playingLinesHidBox = false
+    private var gamePausedFrameShown = false
+    // B424: the TV box's decoder warmed once a process while it is a target
+    private val moveFastOn: Boolean by lazy { com.safeiot.privyhub.streaming.MoveFast.fromSystem() }
+    @Volatile private var moveFastWarmed = false
+
     /** The rows under the top row (made the first time there is one to draw: never, with the property off). */
+    /** B424: the device's available memory in MB (null when it cannot be read). */
+    private fun availMbNow(): Long? = try {
+        val am = getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+        val info = android.app.ActivityManager.MemoryInfo()
+        am.getMemoryInfo(info)
+        info.availMem / 1_048_576L
+    } catch (_: Throwable) {
+        null
+    }
+
     private fun playingLinesRedraw() {
         val pl = com.safeiot.privyhub.streaming.PlayingLines
         val lines = pl.lines(movieMoveOffered,
@@ -17452,10 +17487,30 @@ private fun requestGameStateAction(
             castOwnerName, castSwitch, playingLinesMovies)
         val shown = pl.rowsShown(lines, isFullscreen)
         val isTv = castDeviceClass == com.safeiot.privyhub.streaming.BuildIdentity.TV
-        // the TV: the game's row is its one control (the label over the small picture not drawn)
-        if (movieMoveOffered && gameSessionActive && player == null &&
-            !pl.gameLabelOverPicture(isTv, shown && lines.any { it.kind == pl.KIND_GAME })) {
+        val elsewhere = pl.gameElsewhere(castSwitch, gameSessionActive, castOwnedHere, castMovingAwayTo)
+        // the game's row is its one control (the label over the small picture not drawn); B427: on every class
+        val gameRow = shown && lines.any { it.kind == pl.KIND_GAME }
+        if (movieMoveOffered && gameSessionActive && player == null && !pl.gameLabelOverPicture(isTv, gameRow)) {
             gameSessionPreviewLabel.visibility = View.GONE
+        }
+        // B427: no empty dark box while the game plays elsewhere; the box back when its picture is (or the row goes)
+        if (movieMoveOffered && gameSessionActive && player == null) {
+            if (!pl.previewBoxShown(elsewhere, gameRow, gamePausedFrameShown)) {
+                gameSessionPreview.visibility = View.GONE
+                playingLinesHidBox = true
+            } else if (playingLinesHidBox) {
+                gameSessionPreview.visibility = View.VISIBLE
+                playingLinesHidBox = false
+            }
+        }
+        // B424: the TV box as a target warms its decoder once, off the main thread
+        if (!moveFastWarmed && com.safeiot.privyhub.streaming.MoveFast.shouldPrewarm(moveFastOn, isTv, elsewhere,
+                moveFastWarmed, availMbNow())) {
+            moveFastWarmed = true
+            Thread({
+                val ms = com.safeiot.privyhub.streaming.MoveFast.prewarm()
+                Log.i("PrivyHubMoveFast", "decoder warmed ms=$ms")
+            }, "privyhub-decoder-warm").start()
         }
         if (playingLinesHost == null && !shown) return
         val host = playingLinesHost ?: android.widget.LinearLayout(this).apply {
@@ -17469,6 +17524,7 @@ private fun requestGameStateAction(
         if (key == playingLinesKey) return
         playingLinesKey = key
         host.removeAllViews()
+        com.safeiot.privyhub.streaming.MenuCounters.counts.rowsRebuilt()   // B426
         if (!shown) return
         val d = resources.displayMetrics.density
         for (line in lines) {
@@ -17711,7 +17767,8 @@ private fun requestGameStateAction(
         val cannot = r.optJSONArray("unable")
         val ok = (0 until (can?.length() ?: 0)).mapNotNull { i ->
             can?.optJSONObject(i)?.let {   // B423: with its class, so Move to names a TV as the game does
-                Cast.Target(it.optString("id"), it.optString("name", "a paired device"), it.optString("class"))
+                com.safeiot.privyhub.streaming.ClassNames.target(classNamesOn,   // B425 (off: as sent)
+                    Cast.Target(it.optString("id"), it.optString("name", "a paired device"), it.optString("class")))
             }
         }.filter { it.id.isNotEmpty() }
         val why = (0 until (cannot?.length() ?: 0)).mapNotNull { i -> cannot?.optJSONObject(i)?.optString("text") }
@@ -18020,11 +18077,14 @@ private fun requestGameStateAction(
         castPollInFlight = true
         // on its menu = PrivyHub in front with no live TV or video playing in it
         val path = Cast.pollPath(castDeviceClass, player == null, castTakes(), castSwitch) +
-            com.safeiot.privyhub.streaming.MovieMove.pollSuffix(movieMoveOffered)   // B394 (off: "")
+            com.safeiot.privyhub.streaming.MovieMove.pollSuffix(movieMoveOffered) +   // B394 (off: "")
+            com.safeiot.privyhub.streaming.ClassNames.pollSuffix(classNamesOn, classNamesForm)   // B425 (off: "")
         val mmOn = movieMoveOffered
-        networkExecutor.execute {
+        pollExecutor.execute {   // B426: its own thread (tap_lane=0: networkExecutor, as before)
+            var polled = false
             try {
                 val json = JSONObject(httpPost("http://$host:$CONTROL_PORT$path"))
+                polled = true
                 val pickup = json.optJSONObject("pickup")?.let {
                     Cast.Pickup(it.optString("request"), it.optString("kind"), it.optString("game_id"),
                         it.optString("title", "the game"), it.optString("from_name"), it.optInt("cancel_s", 0),
@@ -18045,6 +18105,7 @@ private fun requestGameStateAction(
                 runOnUiThread { castApply(castMenu.onPollFailed()) }
             } finally {
                 castPollInFlight = false
+                com.safeiot.privyhub.streaming.MenuCounters.counts.poll(polled)   // B426: the minute's polls
             }
         }
     }
@@ -18214,7 +18275,8 @@ private fun requestGameStateAction(
             }
             (0 until (arr?.length() ?: 0)).mapNotNull { i ->
                 arr?.optJSONObject(i)?.let {
-                    Cast.Target(it.optString("id"), it.optString("name", "a device"), it.optString("class"))
+                    com.safeiot.privyhub.streaming.ClassNames.target(classNamesOn,   // B425 (off: as sent)
+                        Cast.Target(it.optString("id"), it.optString("name", "a device"), it.optString("class")))
                 }
             }.filter { it.id.isNotEmpty() }
         } catch (_: Exception) {
@@ -18335,7 +18397,7 @@ private fun requestGameStateAction(
         if (host.isBlank()) return
         castOwnerReadInFlight = true
         castOwnerReadAtMs = now
-        networkExecutor.execute {
+        pollExecutor.execute {   // B426: its own thread (tap_lane=0: networkExecutor, as before)
             try {
                 val before = castOwnerKey
                 val json = JSONObject(httpGet("http://$host:$CONTROL_PORT" + "/plugins/games/status"))
@@ -18408,7 +18470,8 @@ private fun requestGameStateAction(
                 .optJSONArray("targets")
             (0 until (arr?.length() ?: 0)).mapNotNull { i ->
                 arr?.optJSONObject(i)?.let {
-                    Cast.Target(it.optString("id"), it.optString("name", "a device"), it.optString("class"))
+                    com.safeiot.privyhub.streaming.ClassNames.target(classNamesOn,   // B425 (off: as sent)
+                        Cast.Target(it.optString("id"), it.optString("name", "a device"), it.optString("class")))
                 }
             }.filter { it.id.isNotEmpty() }
         } catch (_: Exception) {
