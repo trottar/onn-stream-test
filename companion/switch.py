@@ -118,6 +118,13 @@ KEEP_FAILED_WORDS = "The hub couldn't keep the game to switch it. The game is pa
 MOVING_WORDS = "It's moving to {to_name}."   # B359: the first device's Switch here during its own switch away
 
 
+# B429 (queue DM, PRIVYHUB_MOVIE_MOVE=1): the calls a row's menu sends from a device that is not playing the game
+# (its Save, Load and End reach the game where it plays). The call says `row=1`; absent line or no `row=1`: the owner
+# rule as before.
+ROW_MENU_ENV = "PRIVYHUB_MOVIE_MOVE"
+ROW_MENU_CALLS = frozenset({"save-state", "load-state", "stop"})
+
+
 def _line(environ: Mapping[str, str] | None, name: str) -> bool:
     env = os.environ if environ is None else environ
     return (env.get(name) or "").strip() == "1"
@@ -161,6 +168,7 @@ class Switch:
         self.inflight = inflight_enabled(environ)     # B356 (absent: False, tonight's hub)
         self.save_aside = save_aside_enabled(environ)   # B357 (absent: False)
         self.one_call = one_call_enabled(environ)       # B357 (absent: False)
+        self.row_menu = _line(environ, ROW_MENU_ENV)    # B429 (absent: False, the owner rule as before)
         self.joined: set[str] = set()                 # B356: the requests already joined (one join per switch)
         self.kept: dict[str, Any] = {}                # B356: moves whose kept save may still be on disk
         self.switches: set[str] = set()               # B356: the requests a Switch here opened (not a move's)
@@ -352,9 +360,10 @@ class Switch:
                 and self._takes_over(caller, q("id"), live)):
             return self.take_over(caller, live(), pause_keep_and_stop, pause_and_stop=pause_and_stop, keep=keep,
                                   join=join)
+        row_ok = self.row_menu_call(caller, action, q("row"))   # B429 (absent line: False)
         if self.inflight and action in ("native-stream-start", "native-stream-stop", "launch", "stop",
                                         *SILENT_FROM_OTHERS):
-            if action == "stop":
+            if action == "stop" and not row_ok:
                 gated = self.owner_gate(caller, action)
                 if gated is not None:
                     return gated
@@ -365,9 +374,23 @@ class Switch:
             return self.answer_fail_fast(caller, q("request"), q("answer"), q("text"))
         if action == "cast-targets" and q("all") == "1":
             return self.targets(caller)
+        if row_ok:
+            return None
         if action in OWNER_ONLY or action in SILENT_FROM_OTHERS:
             return self.owner_gate(caller, action)
         return None
+
+    def row_menu_call(self, caller: Any, action: str, row: str) -> bool:
+        """B429: a paired device's row menu (Save, Load, End) reaching the game where it plays; the row names it."""
+        if not (self.row_menu and row == "1" and action in ROW_MENU_CALLS and getattr(caller, "paired", False)):
+            return False
+        with self.b._lock:
+            owner = self.b.owner
+            if owner is None or owner.client_id == caller.client_id:
+                return False
+            self._row("row_menu_call", call=action, from_class=self.b._cls(caller.client_id),
+                      from_name=caller.name, to_class=owner.cls, to_name=owner.name)
+        return True
 
     def owner_gate(self, caller: Any, action: str) -> dict[str, Any] | None:
         with self.b._lock:

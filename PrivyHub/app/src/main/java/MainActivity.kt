@@ -14249,20 +14249,26 @@ class MainActivity : AppCompatActivity() {
     }
 
 
-    private fun showGameEndDialog() {
+    private fun showGameEndDialog(fromRow: Boolean = false) {
 
         if (!gameSessionActive) {
             return
         }
 
         // B346: with the hub's switch, END on another device's game ends nothing: the words and Switch here
-        if (Cast.showsSwitchHere(castSwitch, true, castOwnedHere)) {
+        // B429 (queue DM): the row menu's End is the real END box (it reaches the game where it plays)
+        if (!(fromRow && movieMoveOffered) && Cast.showsSwitchHere(castSwitch, true, castOwnedHere)) {
             AlertDialog.Builder(this)
                 .setTitle("End Game")
                 .setMessage(Cast.refusedWords(null, castOwnerName))
                 .setPositiveButton(Cast.SWITCH_HERE) { _, _ -> castSwitchHere() }
                 .setNegativeButton("Cancel", null)
                 .show()
+            return
+        }
+        // B429: Move to leaves the END box (the user: "remove the move to on hitting end"): its question, Don't Save, Save
+        if (!com.safeiot.privyhub.streaming.RowMenu.endBoxHasMoveTo(movieMoveOffered)) {
+            showGameEndDialogWith(emptyList())
             return
         }
         if (castSwitch) {
@@ -14427,9 +14433,14 @@ private fun requestGameStateAction(
                         httpPost(
                             "http://$host:$CONTROL_PORT" +
                                 "/plugins/games/$endpoint" +
-                                "?slot=$slot$replaceQuerySuffix"
+                                "?slot=$slot$replaceQuerySuffix" +
+                                com.safeiot.privyhub.streaming.RowMenu.gameRowQuery(movieMoveOffered, castOwnedHere)   // B429
                         )
                     )
+
+                // B429: a refusal in the hub's words, never "Saved" / "Loaded" (offered only; off: as before)
+                com.safeiot.privyhub.streaming.RowMenu.refusedWords(movieMoveOffered, result.optBoolean("ok", true),
+                    result.optString("text"))?.let { w -> runOnUiThread { statusText.text = w }; return@execute }
 
                 val slotDetail =
                     result.optJSONObject(
@@ -14812,9 +14823,13 @@ private fun requestGameStateAction(
                     JSONObject(
                         httpPost(
                             "http://$host:$CONTROL_PORT" +
-                                "/plugins/games/stop"
+                                "/plugins/games/stop" +
+                                com.safeiot.privyhub.streaming.RowMenu.gameRowQuery(movieMoveOffered, castOwnedHere).replaceFirst("&", "?")   // B429
                         )
                     )
+                // B429: a refusal in the hub's words, never "Game ended" (offered only; off: as before)
+                com.safeiot.privyhub.streaming.RowMenu.refusedWords(movieMoveOffered, json.optBoolean("ok", true),
+                    json.optString("text"))?.let { w -> runOnUiThread { statusText.text = w }; return@execute }
 
                 val graceful =
                     json.optBoolean(
@@ -16030,6 +16045,13 @@ private fun requestGameStateAction(
 
 
     private fun showGameSessionBannerUi() {
+
+        // B429 (queue DM): the game's card only on the device holding it; elsewhere its row alone (offered only)
+        if (!rowMenuGameCardShown()) {
+            rowMenuCardLeaves()
+            return
+        }
+        rowMenuHidCard = false
 
         showNowPlaying()
 
@@ -17413,6 +17435,7 @@ private fun requestGameStateAction(
         movieMoveDrawBar(list)
         if (json == null) return
         mm.pickupFrom(json)?.let { movieMoveOnPickup(it) }
+        com.safeiot.privyhub.streaming.RowMenu.remoteFrom(json.optJSONObject("movie_notice"))?.let { rowMenuOnRemote(it) }   // B429
         mm.noticeFrom(json.optJSONObject("movie_notice"))?.let { movieMoveOnNotice(it) }
         movieMoveReadIndexAhead(list)   // B428
     }
@@ -17520,6 +17543,13 @@ private fun requestGameStateAction(
             castOwnerName, castSwitch, playingLinesMovies)
         val shown = pl.rowsShown(lines, isFullscreen)
         val isTv = castDeviceClass == com.safeiot.privyhub.streaming.BuildIdentity.TV
+        // B429 (queue DM): the card follows "playing here" at every redraw (a move away: gone within this poll)
+        if (movieMoveOffered && gameSessionActive && player == null && !isFullscreen) {
+            val want = rowMenuGameCardShown()
+            if (!want && nowPlayingBar.visibility == View.VISIBLE) rowMenuCardLeaves()
+            else if (want && rowMenuHidCard && nowPlayingBar.visibility != View.VISIBLE) { updateNowPlayingUi(); return }
+        }
+        rowMenuLine?.let { open -> if (!com.safeiot.privyhub.streaming.RowMenu.stillThere(open, lines)) rowMenuClose() }   // B429: closes by itself
         val elsewhere = pl.gameElsewhere(castSwitch, gameSessionActive, castOwnedHere, castMovingAwayTo)
         // the game's row is its one control (the label over the small picture not drawn); B427: on every class
         val gameRow = shown && lines.any { it.kind == pl.KIND_GAME }
@@ -17569,9 +17599,11 @@ private fun requestGameStateAction(
                 setPadding((pl.ROW_PAD_H_DP * d).toInt(), (pl.ROW_PAD_V_DP * d).toInt(),
                     (pl.ROW_PAD_H_DP * d).toInt(), (pl.ROW_PAD_V_DP * d).toInt())
                 setBackgroundResource(R.drawable.mode_button_background)   // the menu's own look
-                isFocusable = line.switchHere
-                isClickable = line.switchHere
-                if (line.switchHere) setOnClickListener { playingLinesPress(line) }
+                // B429: every row opens its menu (offered); else the Switch here rows only, as before
+                val pressable = com.safeiot.privyhub.streaming.RowMenu.rowPressable(movieMoveOffered, line)
+                isFocusable = pressable
+                isClickable = pressable
+                if (pressable) setOnClickListener { playingLinesPress(line) }
             }
             host.addView(row, android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT).apply {
@@ -17579,14 +17611,109 @@ private fun requestGameStateAction(
                 setMargins(gap * 4, gap, gap * 4, gap)
             })
         }
+        // B429: the card left while it held the TV's focus: the focus goes to the first row
+        if (rowMenuFocusToRow) {
+            rowMenuFocusToRow = false
+            host.getChildAt(0)?.takeIf { it.isFocusable }?.requestFocus()
+        }
     }
 
     private fun playingLinesPress(line: com.safeiot.privyhub.streaming.PlayingLines.Line) {
+        if (movieMoveOffered) { rowMenuShow(line); return }   // B429 (queue DM): the row's menu, not a switch at once
         when (val p = com.safeiot.privyhub.streaming.PlayingLines.press(line)) {
             is com.safeiot.privyhub.streaming.PlayingLines.Press.GameSwitch -> castTapBar()
             is com.safeiot.privyhub.streaming.PlayingLines.Press.MovieSwitch -> movieMoveSwitchHere(p.holder)
             else -> Unit
         }
+    }
+
+    // ---- B429 (queue DM): the card only where it plays, and the row's menu --------------------------------------------
+
+    private var rowMenuBox: AlertDialog? = null
+    private var rowMenuLine: com.safeiot.privyhub.streaming.PlayingLines.Line? = null
+    private var rowMenuFocusToRow = false
+    private var rowMenuHidCard = false   // the card taken away here (only then put back by a redraw)
+    private var rowMenuShownRemote = ""
+
+    /** "Playing here", the one question the game's card asks (off: the card whenever a game is active, as before). */
+    private fun rowMenuGameCardShown(): Boolean =
+        com.safeiot.privyhub.streaming.RowMenu.gameCardShown(movieMoveOffered, gameSessionActive, castSwitch, castOwnedHere, castMovingAwayTo)
+
+    /** The game's card goes (it plays elsewhere): the whole bar, its picture box, SAVE, LOAD and END with it. */
+    private fun rowMenuCardLeaves() {
+        if (nowPlayingBar.hasFocus()) rowMenuFocusToRow = true
+        rowMenuHidCard = true
+        hideNowPlaying()
+        playingLinesKey = ""   // the rows drawn again (the TV's focus goes to the first)
+        playingLinesRedraw()
+    }
+
+    private fun rowMenuShow(line: com.safeiot.privyhub.streaming.PlayingLines.Line) {
+        rowMenuClose()
+        val items = com.safeiot.privyhub.streaming.RowMenu.items(line.kind, line.switchHere).filter { it != com.safeiot.privyhub.streaming.RowMenu.Item.CANCEL }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(com.safeiot.privyhub.streaming.RowMenu.title(line))
+            .setItems(items.map { it.label }.toTypedArray()) { _, which -> rowMenuDo(line, items[which]) }
+            .setNegativeButton(com.safeiot.privyhub.streaming.RowMenu.Item.CANCEL.label, null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.listView?.let { lv ->
+                lv.requestFocus()
+                lv.setSelection(com.safeiot.privyhub.streaming.RowMenu.firstFocus(items))   // the TV: OK then OK still switches
+            }
+        }
+        dialog.setOnDismissListener { if (rowMenuBox === dialog) { rowMenuBox = null; rowMenuLine = null } }
+        rowMenuBox = dialog
+        rowMenuLine = line
+        dialog.show()
+    }
+
+    private fun rowMenuClose() {
+        val d = rowMenuBox ?: return
+        rowMenuBox = null
+        rowMenuLine = null
+        if (d.isShowing) d.dismiss()
+    }
+
+    private fun rowMenuDo(line: com.safeiot.privyhub.streaming.PlayingLines.Line, item: com.safeiot.privyhub.streaming.RowMenu.Item) {
+        when (val a = com.safeiot.privyhub.streaming.RowMenu.action(line, item)) {
+            is com.safeiot.privyhub.streaming.RowMenu.Action.GameSwitch -> castTapBar()   // the row's press until now
+            is com.safeiot.privyhub.streaming.RowMenu.Action.GameSave -> showGameSlotDialog(action = "save-state")
+            is com.safeiot.privyhub.streaming.RowMenu.Action.GameLoad -> showGameSlotDialog(action = "load-state")
+            is com.safeiot.privyhub.streaming.RowMenu.Action.GameEnd -> showGameEndDialog(fromRow = true)
+            is com.safeiot.privyhub.streaming.RowMenu.Action.MovieSwitch -> movieMoveSwitchHere(a.holder)
+            is com.safeiot.privyhub.streaming.RowMenu.Action.MovieRemote -> rowMenuRemote(a.holder, a.what)
+            else -> Unit
+        }
+    }
+
+    /** A movie's Restart or Stop where it plays: the hub tells that device on its next beat. */
+    private fun rowMenuRemote(holder: String, what: String) {
+        val host = getCompanionHost()
+        if (host.isBlank()) return
+        val form = com.safeiot.privyhub.streaming.RowMenu.remoteForm(holder, what)
+        networkExecutor.execute {
+            val words = try {
+                val r = JSONObject(httpPost("http://$host:$CONTROL_PORT${com.safeiot.privyhub.streaming.RowMenu.REMOTE_PATH}", form = form))
+                r.optString("text", if (r.optBoolean("ok", false)) "" else "Couldn't reach that device.")
+            } catch (error: Exception) {
+                Log.w(TAG, "row menu remote failed: ${error.javaClass.simpleName}")
+                "Couldn't reach that device."
+            }
+            runOnUiThread { if (words.isNotEmpty()) statusText.text = words }
+        }
+    }
+
+    /** This device plays the movie a row's menu named: Stop as STOP does, Restart as RESTART does (once a request). */
+    private fun rowMenuOnRemote(r: com.safeiot.privyhub.streaming.RowMenu.Remote) {
+        if (rowMenuShownRemote == r.key) return
+        rowMenuShownRemote = r.key
+        if (player == null) return
+        when (r.what) {
+            com.safeiot.privyhub.streaming.RowMenu.DO_STOP -> stopPlaybackAndRemoteSource()
+            com.safeiot.privyhub.streaming.RowMenu.DO_RESTART -> restartCurrentVod()
+        }
+        if (r.text.isNotEmpty()) android.widget.Toast.makeText(this, r.text, android.widget.Toast.LENGTH_LONG).show()
     }
 
     private fun movieMoveSwitchHere(holder: String = "") {
@@ -17630,6 +17757,7 @@ private fun requestGameStateAction(
     }
 
     private fun movieMoveOnNotice(n: com.safeiot.privyhub.streaming.MovieMove.Notice) {
+        if (n.kind == "remote") return   // B429: a row's Stop / Restart is rowMenuOnRemote's (never only words)
         val key = n.kind + ":" + n.request
         if (movieMoveShownNotice == key) return
         movieMoveShownNotice = key
@@ -17780,6 +17908,7 @@ private fun requestGameStateAction(
                     }
                     val n = com.safeiot.privyhub.streaming.MovieMove.noticeFrom(r.optJSONObject("notice"))
                     if (com.safeiot.privyhub.streaming.MovieMove.stopsOnBeat(n)) runOnUiThread { movieMoveOnNotice(n!!) }
+                    com.safeiot.privyhub.streaming.RowMenu.remoteFrom(r.optJSONObject("notice"))?.let { rm -> runOnUiThread { rowMenuOnRemote(rm) } }   // B429
                 } catch (_: Exception) {
                     // a missed beat: the next one (the hub's play goes stale after its own time)
                 }
@@ -17871,6 +18000,8 @@ private fun requestGameStateAction(
 
     /** B423: STOP with a movie playing here: the box (Move to inside), or at once with no device to take it. */
     private fun movieStopPressed() {
+        // B429 (queue DM): Move to leaves the STOP box too: STOP stops at once, one press, on every class
+        if (!com.safeiot.privyhub.streaming.RowMenu.stopOpensBox(movieMoveOffered, true)) { stopPlaybackAndRemoteSource(); return }
         when (com.safeiot.privyhub.streaming.MovieStopBox.onStop(movieMovePropertyOn, movieMoveOffered,
                 player != null && movieMoveBeating, movieMoveTargets)) {
             com.safeiot.privyhub.streaming.MovieStopBox.StopPress.OPEN_BOX -> movieStopBoxShow()
@@ -18135,6 +18266,7 @@ private fun requestGameStateAction(
         // on its menu = PrivyHub in front with no live TV or video playing in it
         val path = Cast.pollPath(castDeviceClass, player == null, castTakes(), castSwitch) +
             com.safeiot.privyhub.streaming.MovieMove.pollSuffix(movieMoveOffered) +   // B394 (off: "")
+            com.safeiot.privyhub.streaming.RowMenu.pollSuffix(movieMoveOffered) +   // B429 (off: "")
             com.safeiot.privyhub.streaming.ClassNames.pollSuffix(classNamesOn, classNamesForm)   // B425 (off: "")
         val mmOn = movieMoveOffered
         pollExecutor.execute {   // B426: its own thread (tap_lane=0: networkExecutor, as before)

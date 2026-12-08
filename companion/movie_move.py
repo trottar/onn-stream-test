@@ -79,7 +79,13 @@ START_WORDS = frozenset({"opened", "reading", "buffering", "picture", "failed"})
 GIVEN_BACK_TEXT = "Given back to {name}"
 LEAD_MS = 1000          # B409: the second device starts this much before the first's place (was 500: 451 ms after)
 NOTICE_S = 30.0
-ACTIONS = frozenset({"movie-beat", "movie-targets", "movie-move", "movie-switch", "movie-started"})
+ACTIONS = frozenset({"movie-beat", "movie-targets", "movie-move", "movie-switch", "movie-started", "movie-remote"})
+# B429 (queue DM): a movie's row menu on another device: Stop or Restart it where it plays (told on that device's next
+# beat or poll, never moved). Only to a holder whose poll said `rm=1` (an older build would only show the words).
+REMOTE_DO = ("stop", "restart")
+REMOTE_WORDS = {"stop": "Stopped from {name}", "restart": "Restarted from {name}"}
+REMOTE_ANSWER = {"stop": "Stopping it on {name}…", "restart": "Starting it again on {name}…"}
+REMOTE_NEEDS_UPDATE_WORDS = "{name}'s PrivyHub needs updating before its movie can be stopped or restarted from here."
 
 REASON_WORDS = {
     "not_open": "{name} — open PrivyHub on it",
@@ -214,6 +220,7 @@ class MovieMoves:
         self._clock = clock or getattr(broker, "_clock", time.monotonic)
         self._lock = threading.RLock()
         self.capable: set[str] = set()          # devices whose polls said mm=1
+        self.remote_capable: set[str] = set()   # B429: devices whose polls said rm=1 (they act on a row's Stop / Restart)
         self.plays: dict[str, _Play] = {}
         self.reqs: dict[str, _Req] = {}
         self.notices: dict[str, dict[str, Any]] = {}
@@ -347,11 +354,16 @@ class MovieMoves:
         if not caller.paired:
             return
         mm = ((query.get("mm") or [""])[0] or "").strip()
+        rm = ((query.get("rm") or [""])[0] or "").strip()
         with self._lock:
             if mm == "1":
                 self.capable.add(caller.client_id)
             else:
                 self.capable.discard(caller.client_id)
+            if mm == "1" and rm == "1":               # B429
+                self.remote_capable.add(caller.client_id)
+            else:
+                self.remote_capable.discard(caller.client_id)
 
     def poll_extra(self, caller: Any, reply: dict[str, Any]) -> dict[str, Any]:
         """The menu's poll answer gains `movies` (each other device's movie: its name and SWITCH HERE), the pickup of a
@@ -436,6 +448,8 @@ class MovieMoves:
                 return self.switch(caller, q("holder"))
             if action == "movie-started":
                 return self.started(caller, q("request"), q("answer") or "started", q("gb") == "1")
+            if action == "movie-remote":
+                return self.remote(caller, q("holder"), q("do"))
         raise ValueError(f"Unknown movie action: {action}")
 
     def _given_back_answer(self, req: _Req, out: dict[str, Any], via: str) -> dict[str, Any]:
@@ -484,6 +498,15 @@ class MovieMoves:
             self.notices.pop(cid, None)
             self.plays.pop(cid, None)
             return out
+        # B429: a row's Stop or Restart from another device: said once; a Stop drops the play at once
+        if note is not None and note.get("kind") == "remote" and self._clock() - note["at"] <= NOTICE_S:
+            out["notice"] = {k: v for k, v in note.items() if k != "at"}
+            self.notices.pop(cid, None)
+            self._row("movie_remote_told", None, do=note.get("do"), via="beat", to_class=self._cls(cid),
+                      after_ms=int((self._clock() - note["at"]) * 1000))
+            if note.get("do") == "stop":
+                self.plays.pop(cid, None)
+                return out
         if state == "ended" or not src:
             self.plays.pop(cid, None)
             return out
@@ -586,6 +609,30 @@ class MovieMoves:
         if pb is not None:
             out["playback"] = pb
         return out
+
+    def remote(self, caller: Any, holder: str, do: str) -> dict[str, Any]:
+        """B429: a movie's row menu on another device: Stop or Restart that movie where it plays. Nothing moves; the
+        holder is told on its next beat (or poll) and does it there, as its own STOP and RESTART do."""
+        cid = caller.client_id
+        if do not in REMOTE_DO:
+            return self._refuse("bad_call", "A movie's menu can only stop or restart it.", to_name=caller.name)
+        plays = {k: v for k, v in self._fresh_plays().items() if k != cid}
+        if not holder or holder not in plays:
+            return self._refuse("gone", GONE_WORDS.format(name=self._name(holder) if holder else "that device"),
+                                to_name=caller.name)
+        p = plays[holder]
+        if holder not in self.remote_capable:
+            return self._refuse("holder_needs_update", REMOTE_NEEDS_UPDATE_WORDS.format(name=p.name),
+                                from_name=p.name, to_name=caller.name)
+        if self._open_from(holder) is not None or (self.notices.get(holder) or {}).get("kind") == "moved":
+            return self._refuse("moving", "That movie is moving to another device right now.", to_name=caller.name)
+        rid = secrets.token_hex(6)
+        self.notices[holder] = {"kind": "remote", "do": do, "text": REMOTE_WORDS[do].format(
+            name=caller.name or "another device"), "request": rid, "at": self._clock()}
+        self._row("movie_remote", None, do=do, request=rid, from_class=self._cls(cid), from_name=caller.name,
+                  to_class=p.cls, to_name=p.name)
+        return {"ok": True, "plugin": "games", "remote": do, "request": rid, "within_s": BEAT_S,
+                "text": REMOTE_ANSWER[do].format(name=p.name)}
 
     def started(self, caller: Any, request: str, answer: str, stops_itself: bool = False) -> dict[str, Any]:
         req = self.reqs.get(request)
