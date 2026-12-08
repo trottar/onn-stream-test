@@ -310,6 +310,8 @@ open class NativeStreamActivity :
     // B297: the stream screen's bound on finding its path (the sign-in's own 5 minutes are the user's, not counted)
     private var gateGaveUp = false
     private var overlayConnAtStart: String? = null
+    // B421: the connection in use at the stream's start, in the health beat's and a movie's words (ConnWord)
+    private var overlayConnSaid: ConnWord.Said? = null
     private var netChangesAtStart = 0   // B329
     private val gateBound: Runnable = object : Runnable {
         override fun run() {
@@ -406,6 +408,9 @@ open class NativeStreamActivity :
         super.onCreate(
             savedInstanceState
         )
+
+        // B420: the configuration a pad's change is measured against (PadKeepsSurface)
+        padConfig = android.content.res.Configuration(resources.configuration)
 
         requestedOrientation =
             streamOrientation
@@ -1097,6 +1102,7 @@ open class NativeStreamActivity :
                 }
                 // B299: relayed is said, never hidden: the stream starts anyway, the TV shows one line, the report keeps it
                 overlayConnAtStart = if (choice.path == "overlay_in_app") OverlayRuntime.conn() else null
+                overlayConnSaid = try { ConnWord.now(this, host) } catch (_: Throwable) { null }   // B421
                 Log.i(OverlayRuntime.TAG, "stream start path=${choice.path} why=${choice.why}" +
                     (overlayConnAtStart?.let { " conn=$it" } ?: ""))
                 if (overlayConnAtStart == "relayed") {
@@ -3137,6 +3143,9 @@ open class NativeStreamActivity :
             root.put("overlay_decided_by", overlayDecided.why)   // B303: "property" or "setting"
             if (c.path == "overlay_in_app") root.put("overlay_conn", OverlayRuntime.conn())
             overlayConnAtStart?.let { root.put("overlay_conn_start", it) }   // B299
+            overlayConnSaid?.let {   // B421: as the health beat and a movie's report say it
+                root.put("conn_in_use", it.word); root.put("conn_decided_by", it.decidedBy); root.put("conn_why", it.why)
+            }
             if (c.path == "overlay_in_app") {   // B329: the network's changes told in this stream, the path's pings
                 root.put("overlay_net_changes", OverlayRuntime.netChangesTold - netChangesAtStart)
                 root.put("overlay_net_kinds", OverlayRuntime.netKindsLine())
@@ -5578,6 +5587,26 @@ open class NativeStreamActivity :
     override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
         super.onTopResumedActivityChanged(isTopResumedActivity)
         surfaceHold?.onTopResumed(isTopResumedActivity)
+    }
+
+    // B420: a pad arriving, leaving or re-pairing (the manifest's keyboard|keyboardHidden|navigation) keeps this screen,
+    // its surface and its decoder; debug.privyhub.pad_keeps_surface=0 = re-created as Android did before
+    private val padKeepsSurface: Boolean by lazy { PadKeepsSurface.fromSystem() }
+    private var padConfig: android.content.res.Configuration? = null
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        val diff = padConfig?.diff(newConfig) ?: 0
+        padConfig = android.content.res.Configuration(newConfig)
+        super.onConfigurationChanged(newConfig)
+        when (PadKeepsSurface.onConfigChange(padKeepsSurface, diff)) {
+            PadKeepsSurface.Action.NONE -> Unit
+            PadKeepsSurface.Action.KEEP ->
+                Log.i(OverlayRuntime.TAG, "pad keeps surface: config change 0x${Integer.toHexString(diff)} kept")
+            PadKeepsSurface.Action.RECREATE -> {
+                Log.i(OverlayRuntime.TAG, "pad keeps surface off: config change 0x${Integer.toHexString(diff)} re-created")
+                recreate()
+            }
+        }
     }
 
     override fun onUserLeaveHint() {

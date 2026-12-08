@@ -26,6 +26,12 @@ and its game owner, read only). **Absent = today byte for byte**: nothing import
   a movie's.
 - **More than one movie** playing on the user's devices: `movies` in each menu poll's answer names each (by the name
   its user gave the device), each with its own SWITCH HERE.
+- **B417 / B418 (queue DI), one design with a game's:** each line in `movies` carries the holder's `id`, and Switch
+  here names it (`holder=<id>`), so a press on one movie's line pulls that movie and no other (an older build that
+  sends no holder: the newest, as before). The games status carries `cast.playing`: every thing playing on the user's
+  devices, a game's and each movie's, with its kind, its holder's class and name, one entry each (none overwrites
+  another). A game's Switch here pressed with no game running, while a movie plays, is answered with what is playing
+  and where ([no_game_words]) instead of the game's bare words.
 - **Rows** (`movie_move` in the recovery log): classes, the names the users gave the devices, the movie's 12-hex hash,
   positions and ms; never a source id, title, path or address.
 """
@@ -61,7 +67,12 @@ GAME_WORDS = "{name} is playing a game. A movie can't start there until the game
 NEEDS_UPDATE_WORDS = "{name}'s PrivyHub needs updating before a movie can be moved there."
 HOLDER_NEEDS_UPDATE_WORDS = ("{name}'s PrivyHub needs updating before its movie can be switched here. "
                              "Stop it there, or use Move to on {name}.")
-GIVE_BACK_WORDS = "{name} didn't start it. RESUME plays it here from where it was."
+# B417 (queue DI): the game's words with "movie" for "game" (was: "… RESUME plays it here from where it was."); RESUME
+# is still the notice's button, at the place
+GIVE_BACK_WORDS = "{name} didn't start it. The movie is paused here."
+# B417: a game's Switch here pressed while no game runs and a movie plays (the sitting's two presses): what is where
+NO_GAME_MOVIE_WORDS = "There's no game running. {where}. To bring the movie here, press its line, Playing on {name}."
+GONE_WORDS = "That movie isn't playing on {name} any more."
 
 
 BODY_MAX = 4096         # B398: a movie call's form body (source, hash, place) is small
@@ -262,7 +273,7 @@ class MovieMoves:
                                          "src": req.src, "movie": req.movie, "pos_ms": req.pos_ms,
                                          "at": self._clock()}
         elif req.kind == "play":
-            self.notices[req.from_id] = {"kind": "play_failed", "text": words.split(" RESUME")[0] + ".",
+            self.notices[req.from_id] = {"kind": "play_failed", "text": words.split(" The movie")[0],
                                          "request": req.id, "at": self._clock()}
         self._row("movie_given_back", req, why=why, ms=int((self._clock() - req.created) * 1000))
 
@@ -315,7 +326,7 @@ class MovieMoves:
             for pid, p in sorted(self._fresh_plays().items(), key=lambda kv: kv[1].name.lower()):
                 if pid == cid:
                     continue
-                movies.append({"name": p.name or "another device", "class": p.cls, "movie": p.movie,
+                movies.append({"id": pid, "name": p.name or "another device", "class": p.cls, "movie": p.movie,
                                "playing": p.playing, "switch_here": pid in self.capable,
                                "text": f"Playing on {p.name or 'another device'}"})
             if movies:
@@ -339,6 +350,35 @@ class MovieMoves:
                 reply["movie_notice"] = {k: v for k, v in note.items() if k != "at"}
         return reply
 
+    def playing_field(self, caller_id: str) -> list[dict[str, Any]]:
+        """B418: every thing playing on the user's devices, one entry each: the game (the broker's owner, read only)
+        and each movie, with its kind, its holder's class and name, and whether it is the caller's own."""
+        with self._lock:
+            out: list[dict[str, Any]] = []
+            owner = getattr(self.b, "owner", None)
+            if owner is not None:
+                out.append({"kind": "game", "id": owner.client_id, "class": owner.cls or self._cls(owner.client_id),
+                            "name": owner.name or "another device", "here": owner.client_id == caller_id})
+            for pid, p in sorted(self._fresh_plays().items(), key=lambda kv: kv[1].name.lower()):
+                out.append({"kind": "movie", "id": pid, "class": p.cls, "name": p.name or "another device",
+                            "here": pid == caller_id, "playing": p.playing})
+            return out
+
+    def no_game_words(self, caller_id: str) -> str | None:
+        """B417: the words for a game's Switch here with no game running while a movie plays (None: no movie plays
+        anywhere, the game's own words stand)."""
+        with self._lock:
+            plays = self._fresh_plays()
+            here = plays.get(caller_id)
+            others = sorted((p for k, p in plays.items() if k != caller_id), key=lambda p: p.name.lower())
+            if here is None and not others:
+                return None
+            if others:
+                name = others[0].name or "another device"
+                where = f"A movie is playing on {name}" + (" and here" if here is not None else "")
+                return NO_GAME_MOVIE_WORDS.format(where=where, name=name)
+            return "There's no game running. The movie is playing here; STOP stops it."
+
     # ---- the actions ----------------------------------------------------------------------------------------------
 
     def handle(self, caller: Any, action: str, query: Mapping[str, list[str]]) -> dict[str, Any]:
@@ -354,7 +394,7 @@ class MovieMoves:
             if action == "movie-move":
                 return self.move(caller, q("target"), q("kind") or "move", q("src"), q("movie"), q("pos"))
             if action == "movie-switch":
-                return self.switch(caller)
+                return self.switch(caller, q("holder"))
             if action == "movie-started":
                 return self.started(caller, q("request"), q("answer") or "started")
         raise ValueError(f"Unknown movie action: {action}")
@@ -437,11 +477,16 @@ class MovieMoves:
         return {"ok": True, "plugin": "games", "movie_move": req.id, "kind": kind, "state": req.state,
                 "text": text, "stop_here": kind == "move", "pos_ms": pos_ms, "bound_s": START_S}
 
-    def switch(self, caller: Any) -> dict[str, Any]:
-        """Switch here: the newest other device's movie comes to the caller now."""
+    def switch(self, caller: Any, holder: str = "") -> dict[str, Any]:
+        """Switch here: the named holder's movie (B417: the line pressed), else the newest other device's, comes to
+        the caller now."""
         t0 = self._clock()
         cid = caller.client_id
         plays = {k: v for k, v in self._fresh_plays().items() if k != cid}
+        if holder and holder != cid and holder not in plays:   # B417: the line's movie ended meanwhile
+            return self._refuse("gone", GONE_WORDS.format(name=self._name(holder)), to_name=caller.name)
+        if holder and holder in plays:
+            plays = {holder: plays[holder]}
         if not plays:
             return self._refuse("no_movie", "There's no movie playing on another device.", to_name=caller.name)
         if self.b.owner is not None and self.b.owner.client_id == cid:

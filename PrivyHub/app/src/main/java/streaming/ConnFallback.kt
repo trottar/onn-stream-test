@@ -61,6 +61,8 @@ object ConnFallback {
     class Chooser {
         var carrying = false; private set
         var lastProbeAnswered: Boolean? = null; private set
+        /** B421: the trouble that moved it to the fallback while it carries ("" otherwise), for the reports' why. */
+        @Volatile var carryingWhy: String = ""; private set
         private var troubleSince = -1L
         private var troubleWhy = ""
         private var steadySince = -1L
@@ -91,7 +93,7 @@ object ConnFallback {
             if (l != Look.OK) { steadySince = -1L; return Act.NONE }
             if (steadySince < 0L) steadySince = nowMs
             if (nowMs - steadySince >= STEADY_MS && safePoint) {
-                carrying = false; steadySince = -1L; troubleSince = -1L
+                carrying = false; steadySince = -1L; troubleSince = -1L; carryingWhy = ""
                 add(Change(nowMs, "own", "steady_${STEADY_MS / 1000}s"))
                 return Act.TO_OWN
             }
@@ -107,7 +109,7 @@ object ConnFallback {
                 troubleSince = nowMs          // judged again after another bound
                 return Act.NONE
             }
-            carrying = true; steadySince = -1L
+            carrying = true; steadySince = -1L; carryingWhy = troubleWhy.ifEmpty { "trouble" }
             add(Change(nowMs, "tailscale_app", troubleWhy.ifEmpty { "trouble" }))
             return Act.TO_FALLBACK
         }

@@ -325,7 +325,7 @@ class MovieMove(unittest.TestCase):
         r = mrig()
         beat(r, PHONE, 1_000_000)
         menu = mpoll(r, TV)
-        self.assertEqual(menu["movies"], [{"name": "Phone", "class": "handheld", "movie": MOVIE, "playing": True,
+        self.assertEqual(menu["movies"], [{"id": "dev-phone", "name": "Phone", "class": "handheld", "movie": MOVIE, "playing": True,
                                            "switch_here": True, "text": "Playing on Phone"}])
         r.clock.t += 1.5                                      # 1.5 s since the holder's last beat
         out = r.post(TV, "movie-switch")
@@ -344,7 +344,7 @@ class MovieMove(unittest.TestCase):
         note = mpoll(r, PHONE)["movie_notice"]
         self.assertEqual((note["kind"], note["resume"], note["pos_ms"], note["src"]),
                          ("move_failed", True, 4000, "src-1"))   # B409: a second before
-        self.assertEqual(note["text"], "Living room didn't start it. RESUME plays it here from where it was.")
+        self.assertEqual(note["text"], "Living room didn't start it. The movie is paused here.")   # B417 (queue DI)
         # picked, no picture in its bound
         r = mrig()
         out = r.post(PHONE, "movie-move", target="dev-tv", kind="move", src="src-1", movie=MOVIE, pos="5000")

@@ -230,11 +230,9 @@ object DeviceHealthAndroid {
         o.put("device_up_s", SystemClock.elapsedRealtime() / 1000L)
         if (Build.VERSION.SDK_INT >= 24) o.put("app_up_s", (SystemClock.elapsedRealtime() - Process.getStartElapsedRealtime()) / 1000L)
         // the connection in use, who decided, and its changes since the last block
-        val decided = OverlayInApp.decideFor(app)
-        val viaOverlay = OverlayInApp.isOverlayHost(try { hostOf() } catch (_: Throwable) { "" })
-        val (conn, by) = DeviceHealth.connInUse(decided.mode, decided.why, ConnFallback.carrying(), viaOverlay)
+        val said = ConnWord.now(app, try { hostOf() } catch (_: Throwable) { "" })   // B421: as a game and a movie say it
         val c = DeviceHealth.connLog.take()
-        c.put("in_use", conn.word); c.put("decided_by", by)
+        c.put("in_use", said.word); c.put("decided_by", said.decidedBy); c.put("why", said.why); c.put("own", said.own)
         c.put("fallback", ConnFallback.reportJson())
         o.put("connection", c)
         return o

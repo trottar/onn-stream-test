@@ -595,6 +595,9 @@ object OverlayGate {
     /** True while the sign-in's code is on the screen (a stream screen's bound waits for the user then). */
     @Volatile var signInShowing = false
 
+    /** B421: the last path chosen (at its done), for the reports' connection word (ConnWord); null = none yet. */
+    @Volatile var lastChoice: OverlayInApp.Choice? = null
+
     private const val WAIT_MS = 8000L
     private const val SLOW_CONTROL_WAIT_MS = 20_000L
     private const val SIGN_IN_WAIT_MS = 5L * 60L * 1000L
@@ -607,6 +610,7 @@ object OverlayGate {
                 val code = bad ?: "loopback_host"
                 Log.w(OverlayRuntime.TAG, "start failed code=$code")
                 OverlayRuntime.lastFailure = code
+                lastChoice = OverlayInApp.Choice("none", "overlay_$code", askedHost)   // B421
                 ui.post {
                     if (!activity.isFinishing) failedLine(activity, code)
                     done(OverlayInApp.Choice("none", "overlay_$code", askedHost))
@@ -621,6 +625,7 @@ object OverlayGate {
                 val wasActive = OverlayRuntime.active
                 OverlayRuntime.setDirect()
                 if (wasActive) com.safeiot.privyhub.identity.PrivyHubIdentity.pathChanged()
+                lastChoice = first   // B421
                 ui.post { done(first) }
                 return@Thread
             }
@@ -653,6 +658,7 @@ object OverlayGate {
                 is OverlayRuntime.Outcome.Failed -> outcome.why
             }
             val result = if (code == null) first else OverlayInApp.Choice("direct", "overlay_$code", storedHost)
+            lastChoice = result   // B421
             if (code == null) {
                 // B297: a newly active node is a new path: the hub's session is set up again on it
                 if (OverlayRuntime.upFor == null) com.safeiot.privyhub.identity.PrivyHubIdentity.pathChanged()

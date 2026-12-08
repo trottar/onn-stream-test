@@ -39,7 +39,9 @@ object MovieReportAndroid {
         private val retryByApp: () -> Boolean,
     ) {
         val movie = MovieReport.movieHash(url)
-        private val record = MovieReport.Record(System.currentTimeMillis(), connWord())
+        private val saidAtStart = connSaid()   // B421: the same words as the health beat and a game's report
+        private val record = MovieReport.Record(System.currentTimeMillis(), saidAtStart?.startWord ?: "unknown",
+                                                saidAtStart?.decidedBy.orEmpty(), saidAtStart?.why.orEmpty())
         @Volatile private var hubOn: Boolean? = null
         @Volatile private var hubAskedAt = -1L      // B410: the last read of the hub's word (a failed one is asked again)
         @Volatile private var ended = false
@@ -47,16 +49,9 @@ object MovieReportAndroid {
         private var fallbackCursor = ConnFallback.chooser.changesSince(Int.MAX_VALUE).second
         @Volatile var userRetry = false
 
-        private fun connWord(): String = try {
-            val c = OverlayRuntime.conn()
-            when {
-                ConnFallback.carrying() -> "tailscale_app"
-                c == "direct" || c == "relayed" -> "in_app_$c"
-                c.isNotEmpty() -> "in_app_no_peer"
-                OverlayInApp.enabledFor(activity) -> "in_app_not_running"
-                else -> "not_in_app"
-            }
-        } catch (_: Throwable) { "unknown" }
+        private fun connSaid(): ConnWord.Said? = try { ConnWord.now(activity, host()) } catch (_: Throwable) { null }
+
+        private fun connWord(): String = connSaid()?.startWord ?: "unknown"
 
         /** The reads' listener, set on the movie's HTTP data source factory. */
         val transfers = object : TransferListener {

@@ -70,7 +70,10 @@ object MovieMove {
     const val TARGETS_PATH = "/plugins/games/movie-targets"
 
     /** Another device's movie, as the menu's poll names it. */
-    data class Playing(val name: String, val cls: String, val movie: String, val switchHere: Boolean, val text: String)
+    data class Playing(val name: String, val cls: String, val movie: String, val switchHere: Boolean, val text: String,
+                       /** B417 (queue DI): the hub's id for the device holding it, named by its line's Switch here
+                        *  ("" from a hub before queue DI: the hub then pulls the newest, as before). */
+                       val holder: String = "")
 
     fun playingFrom(reply: JSONObject?): List<Playing> {
         val arr = reply?.optJSONArray("movies") ?: return emptyList()
@@ -78,7 +81,7 @@ object MovieMove {
             arr.optJSONObject(i)?.let {
                 val name = it.optString("name").ifBlank { "another device" }
                 Playing(name, it.optString("class"), it.optString("movie"), it.optBoolean("switch_here", false),
-                    it.optString("text").ifBlank { "Playing on $name" })
+                    it.optString("text").ifBlank { "Playing on $name" }, it.optString("id"))
             }
         }
     }

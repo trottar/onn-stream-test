@@ -3482,6 +3482,9 @@ class GamesPlugin:
                 payload["cast"] = self._cast_broker.status_field(_cast.current_caller())
                 if getattr(self, "_movie_moves", None) is not None:   # B394 (absent: no key)
                     payload["cast"]["movie"] = self._movie_moves.status_field()
+                    # B418 (queue DI): every thing playing, a game's and each movie's, one entry each (absent: no key)
+                    payload["cast"]["playing"] = self._movie_moves.playing_field(
+                        getattr(_cast.current_caller(), "client_id", ""))
                 if _switch is not None and getattr(self, "_switch", None) is not None:   # B346 (absent: no key)
                     payload["cast"]["switch"] = self._switch.status_field(payload["cast"])   # B356: lines only
             return payload
@@ -3530,6 +3533,9 @@ class GamesPlugin:
                 payload["cast"] = self._cast_broker.status_field(_cast.current_caller())
                 if getattr(self, "_movie_moves", None) is not None:   # B394 (absent: no key)
                     payload["cast"]["movie"] = self._movie_moves.status_field()
+                    # B418 (queue DI): every thing playing, a game's and each movie's, one entry each (absent: no key)
+                    payload["cast"]["playing"] = self._movie_moves.playing_field(
+                        getattr(_cast.current_caller(), "client_id", ""))
                 if _switch is not None and getattr(self, "_switch", None) is not None:   # B346 (absent: no key)
                     payload["cast"]["switch"] = self._switch.status_field(payload["cast"])   # B356: lines only
             return payload
@@ -3780,6 +3786,12 @@ class GamesPlugin:
             if switched is not None:
                 if _mm is not None and action == "cast-poll":   # B394: the poll's movies, pickup and notice
                     switched = _mm.poll_extra(_cast.current_caller(), switched)
+                # B417 (queue DI): a game's Switch here with no game while a movie plays: what is playing and where
+                if (_mm is not None and action == "cast-switch" and isinstance(switched, dict)
+                        and switched.get("refused") == "no_game"):
+                    _words = _mm.no_game_words(getattr(_cast.current_caller(), "client_id", ""))
+                    if _words:
+                        switched["text"] = _words
                 # B393: a refused switch says who is left holding the game (absent: no row)
                 if _rows_more is not None and isinstance(switched, dict) and switched.get("refused") and \
                         action in ("cast-switch", "launch"):

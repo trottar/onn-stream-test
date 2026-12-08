@@ -43,7 +43,7 @@ object BuildIdentity {
         "debug.privyhub.mapping_picture",
         "debug.privyhub.conn_fallback",   // B395: the Tailscale app as the own connection's fallback (0 = none; B399: unset on the TV class = none, 1 = on)
         "debug.privyhub.decoder",   // B330: the software decoder at every start (debug only)
-        "debug.privyhub.movie_move",   // B394: a movie moves between devices like a game (0 = none)
+        "debug.privyhub.movie_move",   // B394: a movie moves between devices like a game (0 = none); B417-B419: the lines' rows, STOP one press (0 = as before)
         "debug.privyhub.movie_report",   // B392: a movie's own record to the hub (0 = none)
         "debug.privyhub.n64_card_top",
         "debug.privyhub.hand_notice",   // B383: a close on a notice hands the notice to the menu's first frame (0 = none)
@@ -56,6 +56,7 @@ object BuildIdentity {
         "debug.privyhub.overlay_control_url",
         "debug.privyhub.overlay_hub",
         "debug.privyhub.overlay_in_app",
+        "debug.privyhub.pad_keeps_surface",   // B420: a pad arriving, leaving or re-pairing keeps the game's screen (0 = re-created as before)
         "debug.privyhub.pad_slots",
         "debug.privyhub.pad_unbuffered",   // B326: the pad unbuffered (debug only)
         "debug.privyhub.owner_poll",   // B375: the menu polls every 250 ms while its game may move (0 = the 1-s poll)

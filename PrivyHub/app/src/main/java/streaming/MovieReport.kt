@@ -88,7 +88,7 @@ object MovieReport {
         return "other"
     }
 
-    class Record(val startedAtMs: Long, val conn: String) {
+    class Record(val startedAtMs: Long, val conn: String, val connBy: String = "", val connWhy: String = "") {
         private var firstPictureMs = -1L
         // plain maps (the JSON is built only at a send: the rules stay testable off the device)
         private val stalls = ArrayList<Map<String, Any>>()
@@ -197,6 +197,8 @@ object MovieReport {
             lastSentAt = nowMs
             val r = JSONObject()
             r.put("started_at_ms", startedAtMs); r.put("first_picture_ms", firstPictureMs); r.put("conn_at_start", conn)
+            if (connBy.isNotEmpty()) r.put("conn_decided_by", connBy)   // B421: who decided, and why (ConnWord)
+            if (connWhy.isNotEmpty()) r.put("conn_why", connWhy)
             r.put("position_ms", positionMs); r.put("bytes_read", bytes)
             r.put("stalls", arr(stalls)); r.put("errors", arr(errors)); r.put("reads", arr(reads))
             if (stallStart >= 0L) r.put("stall_open_ms", nowMs - stallStart)

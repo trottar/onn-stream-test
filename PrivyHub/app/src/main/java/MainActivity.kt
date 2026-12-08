@@ -682,7 +682,9 @@ class MainActivity : AppCompatActivity() {
 
         stopButton.setOnClickListener {
 
-            if (gameSessionActive) {
+            // B417 (queue DI): a movie playing here stops at once, one press, whatever the game's state elsewhere
+            if (gameSessionActive && !com.safeiot.privyhub.streaming.PlayingLines.stopStopsMovie(movieMovePropertyOn,
+                    player != null)) {
                 showGameEndDialog()
             } else {   // B403: STOP stops at once (Move to <name> has its own control beside it)
                 stopPlaybackAndRemoteSource()
@@ -737,7 +739,9 @@ class MainActivity : AppCompatActivity() {
 
         nowPlayingTitle.setOnClickListener {
 
-            if (gameSessionActive) {
+            // B417 (queue DI): a playing movie's title is never the game's Switch here
+            if (com.safeiot.privyhub.streaming.PlayingLines.titleTapIsGames(movieMovePropertyOn, gameSessionActive,
+                    player != null)) {
                 // B346: another device's game, with the hub's switch: Switch here (else today's)
                 castTapBar()   // B359: Switch here, the moving words, or today's open
             }
@@ -13674,6 +13678,8 @@ class MainActivity : AppCompatActivity() {
 
         if (player == null) {
             updateNowPlayingUi()
+        } else {
+            playingLinesRedraw()   // B418 (queue DI): a movie plays here: the game's row still drawn (offered only)
         }
     }
 
@@ -13695,6 +13701,7 @@ class MainActivity : AppCompatActivity() {
             null
 
         updateNowPlayingUi()
+        playingLinesRedraw()   // B417 (queue DI): a game's line never outlives the game (offered only)
     }
 
 
@@ -15759,6 +15766,8 @@ private fun requestGameStateAction(
             fullscreenPlayerHost.visibility =
                 View.VISIBLE
 
+            playingLinesHost?.visibility = View.GONE   // B419 (queue DI): the rows go with the top row
+
             topControlBar.visibility =
                 View.GONE
 
@@ -15805,6 +15814,7 @@ private fun requestGameStateAction(
 
 
             updateNowPlayingUi()
+            playingLinesRedraw()   // B419 (queue DI)
 
 
             playerView.post {
@@ -16087,6 +16097,7 @@ private fun requestGameStateAction(
         applyPausedBarPlan(
             gameDiscButton.visibility == View.VISIBLE
         )
+        playingLinesRedraw()   // B419 (queue DI): the game's line on its own row (offered only; else nothing)
     }
 
 
@@ -16844,7 +16855,10 @@ private fun requestGameStateAction(
                     playerView.player =
                         exoPlayer
 
-                    castApply(castMenu.onPlaying(true))   // B340: live TV or a video in front: off its menu
+                    // B340: live TV or a video in front: off its menu; B418 (queue DI): with a movie's moves offered
+                    // the listener keeps running (the other things' lines and the game's state stay fresh)
+                    castApply(castMenu.onPlaying(
+                        com.safeiot.privyhub.streaming.PlayingLines.listenerTreatsAsPlaying(movieMoveOffered)))
 
 
                     exoPlayer.setAudioAttributes(
@@ -17382,8 +17396,25 @@ private fun requestGameStateAction(
         mm.noticeFrom(json.optJSONObject("movie_notice"))?.let { movieMoveOnNotice(it) }
     }
 
-    /** "Playing on <name> · SWITCH HERE", one row a movie, in the status line while this device plays nothing. */
+    /** "Playing on <name> · SWITCH HERE", one row a movie, in the status line while this device plays nothing.
+     *  B417-B419 (queue DI): offered, each movie is a row of its own beside the game's ([playingLinesRedraw]), also
+     *  while a movie plays here; the status line is left to its words. */
     private fun movieMoveDrawBar(list: List<com.safeiot.privyhub.streaming.MovieMove.Playing>) {
+        if (movieMoveOffered) {
+            if (movieMoveBarText != null) {   // a bar the one-line way drew before: taken away
+                movieMoveBarText = null
+                statusText.setOnClickListener(null)
+                statusText.isClickable = false
+                statusText.isFocusable = false
+            }
+            playingLinesMovies = list
+            playingLinesRedraw()
+            return
+        }
+        if (playingLinesMovies.isNotEmpty()) {   // offered no more: the rows' movies go
+            playingLinesMovies = emptyList()
+            playingLinesRedraw()
+        }
         if (list.isEmpty() || player != null) {
             if (movieMoveBarText != null) {
                 movieMoveBarText = null
@@ -17407,14 +17438,78 @@ private fun requestGameStateAction(
         }
     }
 
-    private fun movieMoveSwitchHere() {
+    // ---- B417-B419 (queue DI): one row a thing playing on another device, the game's and each movie's ------------
+    private var playingLinesHost: android.widget.LinearLayout? = null
+    private var playingLinesMovies: List<com.safeiot.privyhub.streaming.MovieMove.Playing> = emptyList()
+    private var playingLinesKey = ""
+
+    /** The rows under the top row (made the first time there is one to draw: never, with the property off). */
+    private fun playingLinesRedraw() {
+        val pl = com.safeiot.privyhub.streaming.PlayingLines
+        val lines = pl.lines(movieMoveOffered,
+            pl.gameElsewhere(castSwitch, gameSessionActive, castOwnedHere, castMovingAwayTo),
+            castOwnerName, castSwitch, playingLinesMovies)
+        val shown = pl.rowsShown(lines, isFullscreen)
+        val isTv = castDeviceClass == com.safeiot.privyhub.streaming.BuildIdentity.TV
+        // the TV: the game's row is its one control (the label over the small picture not drawn)
+        if (movieMoveOffered && gameSessionActive && player == null &&
+            !pl.gameLabelOverPicture(isTv, shown && lines.any { it.kind == pl.KIND_GAME })) {
+            gameSessionPreviewLabel.visibility = View.GONE
+        }
+        if (playingLinesHost == null && !shown) return
+        val host = playingLinesHost ?: android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            val parent = topControlBar.parent as ViewGroup
+            parent.addView(this, parent.indexOfChild(topControlBar) + 1, android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }.also { playingLinesHost = it }
+        host.visibility = if (shown) View.VISIBLE else View.GONE
+        val key = if (shown) lines.joinToString("/") { it.key } else ""
+        if (key == playingLinesKey) return
+        playingLinesKey = key
+        host.removeAllViews()
+        if (!shown) return
+        val d = resources.displayMetrics.density
+        for (line in lines) {
+            val row = TextView(this).apply {
+                text = line.text
+                textSize = pl.ROW_TEXT_SP
+                setTextColor(0xFFFFFFFF.toInt())
+                isSingleLine = false          // the name never cut: the row wraps
+                setPadding((pl.ROW_PAD_H_DP * d).toInt(), (pl.ROW_PAD_V_DP * d).toInt(),
+                    (pl.ROW_PAD_H_DP * d).toInt(), (pl.ROW_PAD_V_DP * d).toInt())
+                setBackgroundResource(R.drawable.mode_button_background)   // the menu's own look
+                isFocusable = line.switchHere
+                isClickable = line.switchHere
+                if (line.switchHere) setOnClickListener { playingLinesPress(line) }
+            }
+            host.addView(row, android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                val gap = (pl.ROW_GAP_DP * d).toInt()
+                setMargins(gap * 4, gap, gap * 4, gap)
+            })
+        }
+    }
+
+    private fun playingLinesPress(line: com.safeiot.privyhub.streaming.PlayingLines.Line) {
+        when (val p = com.safeiot.privyhub.streaming.PlayingLines.press(line)) {
+            is com.safeiot.privyhub.streaming.PlayingLines.Press.GameSwitch -> castTapBar()
+            is com.safeiot.privyhub.streaming.PlayingLines.Press.MovieSwitch -> movieMoveSwitchHere(p.holder)
+            else -> Unit
+        }
+    }
+
+    private fun movieMoveSwitchHere(holder: String = "") {
         val host = getCompanionHost()
         if (host.isBlank()) return
         val press = android.os.SystemClock.uptimeMillis()
         statusText.text = "Switching here…"
+        // B417 (queue DI): the line's own movie, by its holder (none: the hub's newest, as before)
+        val form = com.safeiot.privyhub.streaming.PlayingLines.movieSwitchForm(holder)
         networkExecutor.execute {
             try {
-                val r = JSONObject(httpPost("http://$host:$CONTROL_PORT${com.safeiot.privyhub.streaming.MovieMove.SWITCH_PATH}"))
+                val url = "http://$host:$CONTROL_PORT${com.safeiot.privyhub.streaming.MovieMove.SWITCH_PATH}"
+                val r = JSONObject(if (form.isEmpty()) httpPost(url) else httpPost(url, form = form))
                 runOnUiThread {
                     if (!r.optBoolean("ok", false)) {
                         statusText.text = r.optString("text", "Couldn't switch here.")
@@ -17925,7 +18020,8 @@ private fun requestGameStateAction(
                     castMenu.onPollOk()
                     if (pickup != null && pickup.request.isNotEmpty()) castOnPickup(pickup)
                     if (notice != null) castOnNotice(notice)
-                    if (mmOn || movieMoveBarText != null) movieMoveOnPoll(if (mmOn) json else null)   // B394
+                    if (mmOn || movieMoveBarText != null || playingLinesMovies.isNotEmpty())   // B394; B417: the rows
+                        movieMoveOnPoll(if (mmOn) json else null)
                 }
             } catch (_: Exception) {
                 // a missed poll is the next second's; B340: three in a row stop it and the menu reads the status once

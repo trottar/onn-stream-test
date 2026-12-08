@@ -102,21 +102,7 @@ object DeviceHealth {
 
     // ---- the connection ------------------------------------------------------------------------------------------
 
-    /** The connection in use, in the report's words: its own ("in_app"), the Tailscale app's, or the hub's own network. */
-    enum class Conn(val word: String) { IN_APP("in_app"), TAILSCALE_APP("tailscale_app"), HOME_NETWORK("home_network") }
-
-    /**
-     * Which connection carries the calls now and who decided. [inAppMode] the in-app mode (0 off); [decidedWhy] its
-     * decision's why ("property" or "setting"); [fallbackOn] B395's fallback carrying the traffic; [viaOverlayHost]
-     * the hub dialled by its overlay address (the Tailscale app's way) rather than the home network's.
-     */
-    fun connInUse(inAppMode: Int, decidedWhy: String, fallbackOn: Boolean, viaOverlayHost: Boolean): Pair<Conn, String> =
-        when {
-            inAppMode != 0 && fallbackOn -> Conn.TAILSCALE_APP to "fallback"
-            inAppMode != 0 -> Conn.IN_APP to (if (decidedWhy == "property") "property" else "setting")
-            viaOverlayHost -> Conn.TAILSCALE_APP to "setting"
-            else -> Conn.HOME_NETWORK to "setting"
-        }
+    // B421: the connection in use and who decided are ConnWord's (one function for the beat, a game and a movie).
 
     /** One change of the built-in connection's state (direct, relayed, no peer, restarted), or of B395's choice. */
     data class ConnChange(val atMs: Long, val state: String, val why: String)

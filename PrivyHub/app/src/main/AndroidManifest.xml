@@ -59,14 +59,17 @@
             android:excludeFromRecents="true"
             android:screenOrientation="landscape" />
 
+        <!-- B420: a pad arriving, leaving or re-pairing keeps the game's screen (PadKeepsSurface; =0 re-creates as before) -->
         <activity
             android:name=".streaming.NativeStreamActivity"
+            android:configChanges="keyboard|keyboardHidden|navigation"
             android:exported="false"
             android:screenOrientation="landscape" />
 
         <!-- G6-HM3: the tablet's portrait handheld mode (Settings: "Handheld game screen"; touchscreen devices only) -->
         <activity
             android:name=".streaming.HandheldStreamActivity"
+            android:configChanges="keyboard|keyboardHidden|navigation"
             android:exported="false"
             android:screenOrientation="portrait" />
 
