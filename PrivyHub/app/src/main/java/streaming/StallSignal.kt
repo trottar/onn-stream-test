@@ -102,7 +102,12 @@ class StallMonitor(val thresholdMs: Long, private val intervalMs: Long = 50L) {
         byesDue = BYE_COUNT
     }
 
+    // B437: told its game moved (debug.privyhub.switch_quiet): no stall, end or bye datagram from here on
+    @Volatile
+    var quiet = false
+
     fun tick(nowMs: Long, inp: StallInputs): ByteArray? {
+        if (quiet) return null
         if (byesDue > 0) {
             byesDue--
             byesSent++

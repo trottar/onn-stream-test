@@ -224,6 +224,7 @@ class MovieMoves:
         self.plays: dict[str, _Play] = {}
         self.reqs: dict[str, _Req] = {}
         self.notices: dict[str, dict[str, Any]] = {}
+        self._told_ids: set[str] = set()       # B438: the remote calls whose "told" row is written
         # B400: the hub's own name for a source's movie (the range rows' 12-hex hash of its catalog path), set by the
         # service; a device that sent no hash (a long-press Play on, an older build) is named by it all the same
         self.hash_of: Callable[[str], str] | None = None
@@ -399,6 +400,8 @@ class MovieMoves:
             note = self.notices.get(cid)
             if note is not None and self._clock() - note["at"] <= NOTICE_S:
                 reply["movie_notice"] = {k: v for k, v in note.items() if k != "at"}
+                if note.get("kind") == "remote":
+                    self._remote_told(note, cid, "poll")   # B438: told on the poll is told too (the row, once)
         return reply
 
     def playing_field(self, caller_id: str) -> list[dict[str, Any]]:
@@ -502,8 +505,7 @@ class MovieMoves:
         if note is not None and note.get("kind") == "remote" and self._clock() - note["at"] <= NOTICE_S:
             out["notice"] = {k: v for k, v in note.items() if k != "at"}
             self.notices.pop(cid, None)
-            self._row("movie_remote_told", None, do=note.get("do"), via="beat", to_class=self._cls(cid),
-                      after_ms=int((self._clock() - note["at"]) * 1000))
+            self._remote_told(note, cid, "beat")
             if note.get("do") == "stop":
                 self.plays.pop(cid, None)
                 return out
@@ -609,6 +611,19 @@ class MovieMoves:
         if pb is not None:
             out["playback"] = pb
         return out
+
+    def _remote_told(self, note: dict[str, Any], cid: str, via: str) -> None:
+        """B438 (queue DP): a row's Stop or Restart said to the device that plays it writes its "told" row once, on
+        whichever channel said it first (its poll or its beat). Before, only the beat wrote it: on 12-08 the first of
+        two Restarts was said on the TV box's poll and replaced by the second before its beat, so it had no row."""
+        rid = str(note.get("request") or "")
+        if rid in self._told_ids:
+            return
+        if len(self._told_ids) > 256:
+            self._told_ids.clear()
+        self._told_ids.add(rid)
+        self._row("movie_remote_told", None, do=note.get("do"), via=via, to_class=self._cls(cid),
+                  after_ms=int((self._clock() - note["at"]) * 1000))
 
     def remote(self, caller: Any, holder: str, do: str) -> dict[str, Any]:
         """B429: a movie's row menu on another device: Stop or Restart that movie where it plays. Nothing moves; the

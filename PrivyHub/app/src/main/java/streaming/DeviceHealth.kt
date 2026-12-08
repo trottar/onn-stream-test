@@ -39,6 +39,11 @@ object DeviceHealth {
     const val PING_MS = 100L
     /** Connection changes kept between two blocks (the oldest dropped first, the count kept). */
     const val CONN_CHANGES_MAX = 20
+    // B436: the changes kept for every reader, and the readers' names (a beat, a game's report, a movie's report)
+    const val CONN_RETAIN = 64
+    const val READER_BEAT = "beat"
+    const val READER_GAME = "game"
+    const val READER_MOVIE = "movie"
 
     // ---- the main thread -----------------------------------------------------------------------------------------
 
@@ -107,10 +112,20 @@ object DeviceHealth {
     /** One change of the built-in connection's state (direct, relayed, no peer, restarted), or of B395's choice. */
     data class ConnChange(val atMs: Long, val state: String, val why: String)
 
-    /** Every change since the last block, with its time (epoch ms); a state equal to the last is not a change. */
+    /** B436: one reader's take: its changes, how many were older than the list keeps, and the changes by direction. */
+    data class Taken(val changes: List<ConnChange>, val dropped: Long, val toRelayed: Int, val toDirect: Int)
+
+    /**
+     * Every change, with its time (epoch ms); a state equal to the last is not a change.
+     * B436 (queue DP): each reader (the beat, a game's report, a movie's report) takes the changes since its own last
+     * take. Before, one take cleared the log for all, so whichever read first took the others' changes: the phone's
+     * 22:53:00 beat read relayed with no change, and its movie report went relayed → direct with an empty list.
+     * Each take also counts the changes in it by direction (`to_relayed`, `to_direct`).
+     */
     class ConnLog {
-        private val changes = ArrayList<ConnChange>()
-        private var dropped = 0L
+        private val changes = ArrayList<ConnChange>()   // the last [CONN_RETAIN], whoever has read them
+        private var firstSeq = 0L                       // the sequence number of changes[0]
+        private val cursors = HashMap<String, Long>()   // each reader's next sequence number
         private var last: String? = null
 
         @Synchronized fun note(atMs: Long, state: String, why: String = "") {
@@ -118,24 +133,119 @@ object DeviceHealth {
             if (s == last && why.isEmpty()) return
             last = s
             changes.add(ConnChange(atMs, s, token(why) ?: ""))
-            while (changes.size > CONN_CHANGES_MAX) { changes.removeAt(0); dropped++ }
+            while (changes.size > CONN_RETAIN) { changes.removeAt(0); firstSeq++ }
         }
 
         @Synchronized fun lastState(): String? = last
 
         @Synchronized fun peek(): List<ConnChange> = changes.toList()
 
-        @Synchronized fun take(): JSONObject {
+        /** The beat's take (the name kept for the callers that had one log). */
+        fun take(): JSONObject = take(READER_BEAT)
+
+        /** This reader's changes since its own last take (at most [CONN_CHANGES_MAX]; the older ones counted). */
+        @Synchronized fun takeFor(reader: String): Taken {
+            val end = firstSeq + changes.size
+            val from = cursors[reader] ?: firstSeq
+            cursors[reader] = end
+            var start = maxOf(from, firstSeq)
+            var dropped = (firstSeq - from).coerceAtLeast(0L)
+            if (end - start > CONN_CHANGES_MAX) { dropped += end - start - CONN_CHANGES_MAX; start = end - CONN_CHANGES_MAX }
+            val list = changes.subList((start - firstSeq).toInt(), changes.size).toList()
+            return Taken(list, dropped, list.count { it.state == "relayed" }, list.count { it.state == "direct" })
+        }
+
+        fun take(reader: String): JSONObject {
+            val t = takeFor(reader)
             val arr = JSONArray()
-            for (c in changes) {
+            for (c in t.changes) {
                 val o = JSONObject(); o.put("at_ms", c.atMs); o.put("state", c.state)
                 if (c.why.isNotEmpty()) o.put("why", c.why)
                 arr.put(o)
             }
-            val o = JSONObject(); o.put("changes", arr); o.put("dropped", dropped)
-            changes.clear(); dropped = 0L
+            val o = JSONObject(); o.put("changes", arr); o.put("dropped", t.dropped)
+            o.put("to_relayed", t.toRelayed); o.put("to_direct", t.toDirect)
             return o
         }
+    }
+
+    // ---- B435 (queue DP): what the processor's share is spent on, and what of a stream is left on the menu --------
+
+    /**
+     * On 12-08 the TV box's menu read 1.1% of one core at 22:50:34 and 11.4% after its game. The 1.1% was a 16-minute
+     * average, most of it with the app out of front and its own connection not running; every full minute on its menu
+     * with that connection up read 11-20% all day, before a game as after it. So the beat now says how long its share
+     * covers (`window_s`), which threads took it (`threads_top`, the five largest by name group, a share of one core
+     * each), and on the menu how many of the stream screen's own threads are still alive (`stream_threads_left`).
+     */
+    const val THREADS_TOP = 5
+    val STREAM_THREAD_PREFIXES = listOf("PrivyHub-Native", "PrivyHub-MediaC", "PrivyHub-Stall-", "PrivyHub-Cast-W",
+        "PrivyHub-Cast-A", "PrivyHub-Paused", "PrivyHub-Stop-O", "PrivyHub-Relaun", "PrivyHub-Guard-", "PrivyHub-Client")
+
+    /** One /proc/<pid>/task/<tid>/stat line: the thread's name (comm) and its user + system ticks; null if unread. */
+    fun parseTaskStat(text: String?): Pair<String, Long>? {
+        if (text == null) return null
+        val open = text.indexOf('(')
+        val close = text.lastIndexOf(')')
+        if (open < 0 || close <= open || close + 2 > text.length) return null
+        val rest = text.substring(close + 2).trim().split(' ')
+        val u = rest.getOrNull(11)?.toLongOrNull() ?: return null      // field 14, utime
+        val st = rest.getOrNull(12)?.toLongOrNull() ?: return null     // field 15, stime
+        return text.substring(open + 1, close) to (u + st)
+    }
+
+    /** A thread's name as a short word: lower case, every run of digits "n", anything else "_"; never a number. */
+    fun threadGroup(comm: String): String {
+        val t = comm.lowercase().replace(Regex("[0-9]+"), "n").replace(Regex("[^a-z_n]+"), "_").trim('_').take(24)
+        return token(t) ?: "other"
+    }
+
+    fun isStreamThread(comm: String): Boolean = STREAM_THREAD_PREFIXES.any { comm.startsWith(it) }
+
+    /** Each thread's ticks between two looks, grouped by name, as a share of one core over [wallMs]; the largest few. */
+    class ThreadCpu(private val hz: Long = 100L) {
+        private var last: Map<Int, Pair<String, Long>> = emptyMap()
+
+        @Synchronized fun take(now: Map<Int, Pair<String, Long>>, wallMs: Long): List<Pair<String, Double>> {
+            val before = last
+            last = now
+            if (before.isEmpty() || wallMs <= 0L) return emptyList()
+            val by = HashMap<String, Long>()
+            for ((tid, cur) in now) {
+                val prev = before[tid] ?: continue
+                val d = cur.second - prev.second
+                if (d > 0L) by[threadGroup(cur.first)] = (by[threadGroup(cur.first)] ?: 0L) + d
+            }
+            return by.entries.sortedByDescending { it.value }.take(THREADS_TOP)
+                .map { it.key to Math.round(it.value * 1000.0 / hz / wallMs * 1000.0) / 10.0 }
+        }
+    }
+
+    // ---- B436: what else carries the device's traffic (another VPN app; the wifi and the mobile network) ----------
+
+    /** One network the device has: a VPN (any VpnService; the in-app connection is not one), wifi, mobile, and
+     *  whether the VPN holds an address in 100.64.0.0/10 (the Tailscale app's range). Nothing else is kept. */
+    data class Net(val vpn: Boolean, val wifi: Boolean, val mobile: Boolean, val cgnat: Boolean = false)
+
+    fun isCgnat(a: ByteArray?): Boolean =
+        a != null && a.size == 4 && (a[0].toInt() and 0xff) == 100 && (a[1].toInt() and 0xc0) == 64
+
+    /** `other_vpn` yes or no; `other_vpn_is` none / tailscale_app / other (never a name); `wifi_and_mobile`. */
+    data class NetFacts(val otherVpn: Boolean, val otherVpnIs: String, val wifiAndMobile: Boolean)
+
+    fun netFacts(nets: List<Net>): NetFacts {
+        val vpns = nets.filter { it.vpn }
+        return NetFacts(vpns.isNotEmpty(),
+            when {
+                vpns.isEmpty() -> "none"
+                vpns.all { it.cgnat } -> "tailscale_app"
+                else -> "other"
+            },
+            nets.any { it.wifi && !it.vpn } && nets.any { it.mobile && !it.vpn })
+    }
+
+    fun netFactsJson(f: NetFacts): JSONObject = JSONObject().apply {
+        put("other_vpn", f.otherVpn); put("other_vpn_is", f.otherVpnIs); put("wifi_and_mobile", f.wifiAndMobile)
     }
 
     /** The process-wide log: the conn poller, the overlay's restarts and B395's choice all note into it. */

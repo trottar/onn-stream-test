@@ -16914,7 +16914,7 @@ private fun requestGameStateAction(
 
                     exoPlayer.volume =
                         1.0f
-                    movieSession?.let { exoPlayer.addListener(it.listener); it.start() }   // B392
+                    movieSession?.let { exoPlayer.addListener(it.listener); exoPlayer.addAnalyticsListener(it.analytics); it.start() }   // B392; B434: the decoder's making
                     if (!isLive) movieMoveAttach(exoPlayer, url, sourceId)   // B394 (not offered: nothing)
 
 

@@ -29,12 +29,18 @@ object MovieIndex {
     const val MAX_BYTES = 16L * 1024 * 1024
     const val MIN_FAR_BYTES = 64L * 1024 * 1024
     const val HEAD_BYTES = 64
+    /** B434 (queue DP): the read ahead keeps this much before the index's place too. On 12-08 every player's read of
+     *  the index (the tablet's, the phone's, the TV box's) began 760 bytes before the place the read ahead kept from,
+     *  so each start opened one more read on the hub (the TV box: about 0.2 s) before the kept copy served the rest. */
+    const val LEAD_BYTES = 64L * 1024
 
     class Entry(val key: String, val position: Long, val bytes: ByteArray) {
         val end: Long get() = position + bytes.size
     }
 
     @Volatile private var entry: Entry? = null
+    /** B434: told of each read the kept index serves (its place), for the movie's report; null = nobody asks. */
+    @Volatile var onHit: ((Long) -> Unit)? = null
     @Volatile var hits = 0; private set
     @Volatile var kept = 0; private set
     private val fetching = java.util.Collections.synchronizedSet(HashSet<String>())
@@ -93,6 +99,10 @@ object MovieIndex {
         return null
     }
 
+    /** B434: where the read ahead keeps from: [LEAD_BYTES] before the index's place, never nearer the front than
+     *  [MIN_FAR_BYTES]. */
+    fun keepFrom(place: Long): Long = maxOf(MIN_FAR_BYTES, place - LEAD_BYTES)
+
     private fun u32(b: ByteArray, i: Int): Long =
         ((b[i].toLong() and 0xff) shl 24) or ((b[i + 1].toLong() and 0xff) shl 16) or
             ((b[i + 2].toLong() and 0xff) shl 8) or (b[i + 3].toLong() and 0xff)
@@ -128,7 +138,7 @@ object MovieIndex {
                         }
                     } finally { s.close() }
                 }
-                val place = indexPlace(head.copyOf(got), length) ?: return@Runnable
+                val place = (indexPlace(head.copyOf(got), length) ?: return@Runnable).let { keepFrom(it) }
                 val want = (length - place).toInt()
                 val buf = ByteArray(want)
                 var have = 0
@@ -177,6 +187,7 @@ object MovieIndex {
                 memLeft = if (dataSpec.length != C.LENGTH_UNSET.toLong()) dataSpec.length else hit.end - dataSpec.position
                 memUri = dataSpec.uri
                 hits++
+                try { onHit?.invoke(dataSpec.position) } catch (_: Throwable) {}   // B434
                 return memLeft
             }
             val n = upstream.open(dataSpec)

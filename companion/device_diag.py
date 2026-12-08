@@ -51,6 +51,10 @@ _BLOCKED_KEYS = frozenset({
 _MAX_DEPTH = 4
 _MAX_LIST = 32
 _MAX_KEYS = 64
+# B436 (queue DP): a movie's record holds the health block one level down (record → health → connection → changes →
+# a change), so at the beat's depth every change was dropped: the phone's movie report went relayed → direct with an
+# empty list on 12-08. One level more for the movie's record only; the beat's and every other row's are unchanged.
+MOVIE_RECORD_DEPTH = _MAX_DEPTH + 1
 
 
 def _line(environ: Mapping[str, str], name: str) -> bool:
@@ -69,7 +73,7 @@ def utc_ms(t: float) -> str:
     return datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 
 
-def scrub(value: Any, depth: int = 0) -> Any:
+def scrub(value: Any, depth: int = 0, max_depth: int = _MAX_DEPTH) -> Any:
     """Numbers, booleans, short lower-case tokens; dicts and lists of them. Anything else is dropped (None)."""
     if isinstance(value, bool):
         return value
@@ -79,19 +83,19 @@ def scrub(value: Any, depth: int = 0) -> Any:
         return round(value, 3) if value == value and abs(value) < 1e15 else None
     if isinstance(value, str):
         return value if _TOKEN.match(value) and not _LONG_HEX.match(value) else None
-    if depth >= _MAX_DEPTH:
+    if depth >= max_depth:
         return None
     if isinstance(value, dict):
         out: dict[str, Any] = {}
         for k, v in list(value.items())[:_MAX_KEYS]:
             if not isinstance(k, str) or not _KEY.match(k) or k in _BLOCKED_KEYS:
                 continue
-            s = scrub(v, depth + 1)
+            s = scrub(v, depth + 1, max_depth)
             if s is not None:
                 out[k] = s
         return out
     if isinstance(value, list):
-        return [s for s in (scrub(v, depth + 1) for v in value[:_MAX_LIST]) if s is not None]
+        return [s for s in (scrub(v, depth + 1, max_depth) for v in value[:_MAX_LIST]) if s is not None]
     return None
 
 
@@ -178,7 +182,7 @@ class MovieReportLog(_Writer):
         seq = payload.get("seq")
         row = {"at_utc": utc_ms(time.time() if now is None else now), "event": self.event, **dev, "movie": movie,
                "seq": seq if isinstance(seq, int) and 0 <= seq < 10**6 else None, "final": final,
-               "record": scrub(record)}
+               "record": scrub(record, 0, MOVIE_RECORD_DEPTH)}
         self._write(row)
         return {"ok": True, "written": True}
 

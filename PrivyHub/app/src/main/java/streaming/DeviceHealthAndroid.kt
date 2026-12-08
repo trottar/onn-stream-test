@@ -156,11 +156,7 @@ object DeviceHealthAndroid {
         override fun run() {
             if (started == 0) return
             try {
-                if (OverlayInApp.enabledFor(app)) {
-                    val c = OverlayRuntime.conn()
-                    DeviceHealth.connLog.note(System.currentTimeMillis(),
-                        when (c) { "direct" -> "direct"; "relayed" -> "relayed"; "" -> "not_running"; else -> "no_peer" })
-                }
+                connNote()
             } catch (_: Throwable) {}
             bg.postDelayed(this, 5_000L)
         }
@@ -170,24 +166,66 @@ object DeviceHealthAndroid {
 
     /** The block for a report: gathered now on the caller's (background) thread, or the last one inside 10 s. Never
      *  call on the main thread. Null when not installed. */
-    fun block(): JSONObject? {
+    fun block(reader: String = DeviceHealth.READER_MOVIE): JSONObject? {
         if (!installed) return null
         val now = SystemClock.elapsedRealtime()
-        if (!gate.mayGather(now)) return lastBlock
-        val b = try { gather(now) } catch (_: Throwable) { null }
-        lastBlock = b
-        return b
+        val b = if (!gate.mayGather(now)) lastBlock else (try { gather(now) } catch (_: Throwable) { null }).also { lastBlock = it }
+        return b?.let { withConn(it, reader, true) }
+    }
+
+    /** B436: the block with this reader's own connection: its changes since its own last take (a copy; the kept
+     *  block is never changed). Off the main thread the live reading is noted first, so the list ends where `own` is. */
+    private fun withConn(b: JSONObject, reader: String, live: Boolean): JSONObject {
+        val o = try { JSONObject(b.toString()) } catch (_: Throwable) { return b }
+        try { o.put("connection", connBlock(reader, live)) } catch (_: Throwable) {}
+        return o
+    }
+
+    private fun connNote() {
+        if (OverlayInApp.enabledFor(app)) {
+            val c = OverlayRuntime.conn()
+            DeviceHealth.connLog.note(System.currentTimeMillis(),
+                when (c) { "direct" -> "direct"; "relayed" -> "relayed"; "" -> "not_running"; else -> "no_peer" })
+        }
+    }
+
+    // the connection in use, who decided, and its changes since this reader's last take (B436: and the networks)
+    private fun connBlock(reader: String, live: Boolean): JSONObject {
+        if (!live) return DeviceHealth.connLog.take(reader)   // the main thread: the changes only, no binder call
+        try { connNote() } catch (_: Throwable) {}
+        val said = ConnWord.now(app, try { hostOf() } catch (_: Throwable) { "" })   // B421: as a game and a movie say it
+        val c = DeviceHealth.connLog.take(reader)
+        c.put("in_use", said.word); c.put("decided_by", said.decidedBy); c.put("why", said.why); c.put("own", said.own)
+        c.put("fallback", ConnFallback.reportJson())
+        netFactsNow()?.let { c.put("net", it) }
+        return c
+    }
+
+    /** B436: another VPN app beside the in-app connection, and the wifi and the mobile network both up. */
+    private fun netFactsNow(): JSONObject? = try {
+        val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        @Suppress("DEPRECATION")
+        val nets = cm.allNetworks.mapNotNull { n ->
+            val caps = cm.getNetworkCapabilities(n) ?: return@mapNotNull null
+            val vpn = caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)
+            val cg = vpn && (cm.getLinkProperties(n)?.linkAddresses?.any { DeviceHealth.isCgnat(it.address?.address) } == true)
+            DeviceHealth.Net(vpn, caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI),
+                caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR), cg)
+        }
+        DeviceHealth.netFactsJson(DeviceHealth.netFacts(nets))
+    } catch (_: Throwable) {
+        null
     }
 
     /** For a report that may be written on the main thread: there, the last block (never gathered on it; a fresh one
      *  is asked for on the health thread); elsewhere [block]. Null when not installed or none yet. */
-    fun blockForReport(): JSONObject? {
+    fun blockForReport(reader: String = DeviceHealth.READER_GAME): JSONObject? {
         if (!installed) return null
         if (Looper.myLooper() == Looper.getMainLooper()) {
-            bg.post { block() }
-            return lastBlock
+            bg.post { block("warm") }
+            return lastBlock?.let { withConn(it, reader, false) }
         }
-        return block()
+        return block(reader)
     }
 
     private fun gather(nowMs: Long): JSONObject {
@@ -210,6 +248,12 @@ object DeviceHealthAndroid {
         val cpu = JSONObject()
         val cpuMs = Process.getElapsedCpuTime()
         if (lastCpuMs >= 0L) cpu.put("app_pct_one_core", DeviceHealth.cpuPercent(cpuMs - lastCpuMs, nowMs - lastWallMs))
+        if (lastCpuMs >= 0L) cpu.put("window_s", (nowMs - lastWallMs) / 1000L)   // B435: how long the share covers
+        val tasks = readTasks()                                                     // B435: who took it
+        val top = threadCpu.take(tasks, if (lastWallMs >= 0L) nowMs - lastWallMs else 0L)
+        if (top.isNotEmpty()) cpu.put("threads_top", org.json.JSONArray(top.map { (n, pct) ->
+            JSONObject().put("thread", n).put("pct", pct) }))
+        if (screen == "menu") o.put("stream_threads_left", tasks.values.count { DeviceHealth.isStreamThread(it.first) })
         lastCpuMs = cpuMs; lastWallMs = nowMs
         val load = DeviceHealth.parseLoad(readText("/proc/loadavg"))
         if (load != null) cpu.put("load_1m", load) else cpu.put("load_refused", true)
@@ -231,16 +275,24 @@ object DeviceHealthAndroid {
         try { o.put("storage_free_mb", StatFs(app.filesDir.path).availableBytes / 1_048_576L) } catch (_: Throwable) {}
         o.put("device_up_s", SystemClock.elapsedRealtime() / 1000L)
         if (Build.VERSION.SDK_INT >= 24) o.put("app_up_s", (SystemClock.elapsedRealtime() - Process.getStartElapsedRealtime()) / 1000L)
-        // the connection in use, who decided, and its changes since the last block
-        val said = ConnWord.now(app, try { hostOf() } catch (_: Throwable) { "" })   // B421: as a game and a movie say it
-        val c = DeviceHealth.connLog.take()
-        c.put("in_use", said.word); c.put("decided_by", said.decidedBy); c.put("why", said.why); c.put("own", said.own)
-        c.put("fallback", ConnFallback.reportJson())
-        o.put("connection", c)
+        // B436: the connection is each reader's own (withConn), put on the copy it is given
         return o
     }
 
     private fun readText(path: String): String? = try { File(path).readText() } catch (_: Throwable) { null }
+
+    // B435: every thread of the app's process, its name and its ticks (none readable: empty)
+    private val threadCpu = DeviceHealth.ThreadCpu()
+
+    private fun readTasks(): Map<Int, Pair<String, Long>> {
+        val out = HashMap<Int, Pair<String, Long>>()
+        val dirs = try { File("/proc/self/task").listFiles() } catch (_: Throwable) { null } ?: return out
+        for (d in dirs) {
+            val tid = d.name.toIntOrNull() ?: continue
+            DeviceHealth.parseTaskStat(readText(d.path + "/stat"))?.let { out[tid] = it }
+        }
+        return out
+    }
 
     // ---- the beat -------------------------------------------------------------------------------------------------------
 
@@ -262,7 +314,7 @@ object DeviceHealthAndroid {
         if (!DeviceHealth.beatNow(propertyOn(), hubWord.on(), DeviceHealth.beatKeeps(started > 0, screen),
                 if (lastBeatAt < 0L) -1L else now - lastBeatAt)) return
         lastBeatAt = now
-        val block = block() ?: return
+        val block = block(DeviceHealth.READER_BEAT) ?: return
         val body = JSONObject()
         body.put("device_class", BuildIdentity.deviceClassOf(app.packageManager) ?: JSONObject.NULL)
         body.put("why", "beat"); body.put("screen", screen); body.put("health", block)

@@ -48,6 +48,8 @@ object MovieReportAndroid {
         @Volatile private var positionMs = 0L
         private var fallbackCursor = ConnFallback.chooser.changesSince(Int.MAX_VALUE).second
         @Volatile var userRetry = false
+        // B434 (queue DP): the player's own stages to its first picture
+        val start = MovieStart(record.startedAtMs)
 
         private fun connSaid(): ConnWord.Said? = try { ConnWord.now(activity, host()) } catch (_: Throwable) { null }
 
@@ -61,6 +63,7 @@ object MovieReportAndroid {
             override fun onTransferInitializing(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {}
             override fun onTransferStart(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {
                 if (isNetwork) record.readOpened(System.currentTimeMillis(), dataSpec.position, dataSpec.length)
+                if (isNetwork) start.open(System.currentTimeMillis(), dataSpec.position, false)   // B434
             }
             override fun onBytesTransferred(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean, bytes: Int) {
                 if (isNetwork) record.readBytes(System.currentTimeMillis(), bytes.toLong())
@@ -72,7 +75,13 @@ object MovieReportAndroid {
 
         /** The player's listener (main thread): first picture, re-buffers, errors. */
         val listener = object : Player.Listener {
-            override fun onRenderedFirstFrame() { record.firstPicture(System.currentTimeMillis()) }
+            override fun onRenderedFirstFrame() {
+                record.firstPicture(System.currentTimeMillis())
+                start.picture(System.currentTimeMillis())   // B434
+            }
+            override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
+                if (!tracks.isEmpty) start.tracks(System.currentTimeMillis())   // B434: the index parsed
+            }
             override fun onPlaybackStateChanged(state: Int) {
                 val now = System.currentTimeMillis()
                 positionMs = player()?.currentPosition ?: positionMs
@@ -103,7 +112,17 @@ object MovieReportAndroid {
             }
         }
 
+        /** B434: the video decoder's making (the player's analytics; added beside [listener]). */
+        val analytics = object : androidx.media3.exoplayer.analytics.AnalyticsListener {
+            override fun onVideoDecoderInitialized(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
+                                                   decoderName: String, initializedTimestampMs: Long,
+                                                   initializationDurationMs: Long) {
+                start.decoderMade(System.currentTimeMillis(), initializationDurationMs)
+            }
+        }
+
         fun start() {
+            MovieIndex.onHit = { pos -> start.open(System.currentTimeMillis(), pos, true) }   // B434
             DeviceHealthAndroid.noteScreen("movie")
             bg.post { askHub() }
             bg.postDelayed(tick, 1_000L)
@@ -128,9 +147,22 @@ object MovieReportAndroid {
         fun end() {
             if (ended) return
             ended = true
+            MovieIndex.onHit = null   // B434: this movie's stages end with it
             ConnFallbackAndroid.noteRead(false)
             DeviceHealthAndroid.noteScreen("menu")
             bg.post { send(true) }
+        }
+
+        private fun startJson(): JSONObject {
+            val o = JSONObject()
+            for ((k, v) in start.terms()) {
+                if (v is List<*>) {
+                    val a = org.json.JSONArray()
+                    for (m in v) if (m is Map<*, *>) a.put(JSONObject().also { j -> m.forEach { (mk, mv) -> j.put(mk.toString(), mv) } })
+                    o.put(k, a)
+                } else o.put(k, v)
+            }
+            return o
         }
 
         /** The hub's word on movie reports (its own thread). B410: a read that failed leaves it unknown (null), asked
@@ -148,6 +180,7 @@ object MovieReportAndroid {
             val body = record.body(System.currentTimeMillis(), positionMs, final, DeviceHealthAndroid.block(),
                 ConnFallback.changesJson(changes))
             body.put("movie", movie)
+            try { body.optJSONObject("record")?.put("start", startJson()) } catch (_: Throwable) {}   // B434
             body.put("device_class", BuildIdentity.deviceClassOf(activity.packageManager) ?: JSONObject.NULL)
             DeviceHealthAndroid.postOrFalse("http://${host()}:8765/diagnostics/movie-report", body, activity)
         }

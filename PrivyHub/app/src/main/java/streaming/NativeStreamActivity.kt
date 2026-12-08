@@ -809,6 +809,12 @@ open class NativeStreamActivity :
     private fun closeOnNotice(notice: Cast.Notice) {
         if (castClosingOnNotice) return
         castClosingOnNotice = true   // B375: the desync check stops now, before the close
+        // B437: told the game moved: nothing more is sent for it (debug.privyhub.switch_quiet=0: as before)
+        if (SwitchQuiet.silences(switchQuietOn, notice.kind)) {
+            movedQuiet = true
+            stallMonitor?.quiet = true
+            Log.i(OverlayRuntime.TAG, "switch quiet: told moved, nothing more sent for this game")
+        }
         if (Cast.handsNotice(handNoticeOn, true, notice)) {
             Cast.handNotice(notice, android.os.SystemClock.uptimeMillis())
             Log.i(OverlayRuntime.TAG, "switch close on notice: handed to the menu kind=${notice.kind}")
@@ -821,6 +827,10 @@ open class NativeStreamActivity :
             }
         }
     }
+
+    // B437: read once; set at a "moved" close (a heartbeat, a stop, a ready and the stall datagrams stop there)
+    private val switchQuietOn: Boolean by lazy { SwitchQuiet.fromSystem() }
+    @Volatile private var movedQuiet = false
 
     /** B384 (queue DE): a not_owner answer (a start, a heartbeat or a ready): in a move it is read as the notice. */
     private fun notOwnerSaid(ownerName: String, moving: Boolean) {
@@ -1852,10 +1862,10 @@ open class NativeStreamActivity :
                 }
 
                 try {
-                    httpPost(
+                    if (SwitchQuiet.mayCall(movedQuiet, SwitchQuiet.Call.STOP)) httpPost(
                         "http://$host:$CONTROL_PORT" +
                             "/plugins/games/native-stream-stop"
-                    )
+                    ) else Log.i(OverlayRuntime.TAG, "switch quiet: no stop (the game moved)")   // B437
                 } catch (_: Exception) {
                 }
               } finally {
@@ -3656,7 +3666,8 @@ open class NativeStreamActivity :
         if (
             !sessionStarted ||
             stopping ||
-            heartbeatPostInFlight
+            heartbeatPostInFlight ||
+            !SwitchQuiet.mayCall(movedQuiet, SwitchQuiet.Call.HEARTBEAT)   // B437: the game moved
         ) {
             return
         }
@@ -4211,7 +4222,8 @@ open class NativeStreamActivity :
         if (
             gameplayReleased ||
             stabilizationFailed ||
-            releaseRequestInFlight
+            releaseRequestInFlight ||
+            !SwitchQuiet.mayCall(movedQuiet, SwitchQuiet.Call.READY)   // B437: the game moved
         ) {
             return
         }
@@ -4530,6 +4542,9 @@ open class NativeStreamActivity :
         }
     }
 
+    // B433: read once: a join's ready at its first picture (debug.privyhub.join_first_picture=0 = the clean ticks)
+    private val joinFirstPicture: Boolean by lazy { JoinReady.fromSystem() }
+
     // B363: the hub's answer to this stream's start said `warm` (only a hub with PRIVYHUB_SWITCH_WARM sends it)
     @Volatile private var castStartWarm = false
     private val castWarmGate: Boolean by lazy { Cast.warmGateFromSystem() }
@@ -4678,6 +4693,13 @@ open class NativeStreamActivity :
                 false
             publishStreamStatus()
             updateStabilizationOverlay()
+            return
+        }
+
+        // B433: a join says ready at its first picture; the stability counters go on after it (0 = the clean ticks)
+        if (JoinReady.releaseAtPicture(joinFirstPicture, castMove.isNotEmpty(), recoveryActive, false, dec!!.renderedFrames)) {
+            Log.i(OverlayRuntime.TAG, "switch join ready at first picture rendered=${dec.renderedFrames}")
+            requestGameplayRelease()
             return
         }
 

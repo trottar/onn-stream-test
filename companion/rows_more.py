@@ -48,6 +48,9 @@ def utc_ms(t: float) -> str:
 
 # ---- (a) the answer's time on every access row ---------------------------------------------------------------------
 
+ACCESS_ROW_LOCK = threading.Lock()   # B438: an access row's two writes (its text, its newline) never split
+
+
 def install_access_timing(handler_cls: type) -> None:
     """Wraps the handler class's `parse_request` (the clock starts) and `log_message` (` ms=<n>` appended)."""
     if getattr(handler_cls, "_rows_more_timing", False):
@@ -61,9 +64,12 @@ def install_access_timing(handler_cls: type) -> None:
 
     def log_message(self, format, *args):  # type: ignore[no-untyped-def]
         t0 = getattr(self, "_rows_more_t0", None)
-        if t0 is None:
-            return log(self, format, *args)
-        return log(self, format + " ms=%d", *args, int((time.monotonic() - t0) * 1000))
+        # B438 (queue DP): one access row a journal line. The row is a print(): its text and its newline are two
+        # writes, and two request threads ran two rows together (12-08 22:50:14Z). The row is written whole, alone.
+        with ACCESS_ROW_LOCK:
+            if t0 is None:
+                return log(self, format, *args)
+            return log(self, format + " ms=%d", *args, int((time.monotonic() - t0) * 1000))
 
     handler_cls.parse_request = parse_request
     handler_cls.log_message = log_message

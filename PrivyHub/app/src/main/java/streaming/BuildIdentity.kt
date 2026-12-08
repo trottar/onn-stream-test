@@ -35,6 +35,7 @@ object BuildIdentity {
         "debug.privyhub.inapp_gomaxprocs",
         "debug.privyhub.input_queue",
         "debug.privyhub.join_look_ms",   // B380: a warm join looked at every 100 ms (250 or 0 = the gate's 250-ms tick)
+        "debug.privyhub.join_first_picture",   // B433: a join says ready at its first picture, the clean ticks after it (0 = the join's gate)
         "debug.privyhub.join_gate",   // B357: a join's ready gate at three clean ticks (0 = six, as a fresh start)
         "debug.privyhub.link_notice",
         "debug.privyhub.link_report",
@@ -47,6 +48,7 @@ object BuildIdentity {
         "debug.privyhub.movie_report",   // B392: a movie's own record to the hub (0 = none)
         "debug.privyhub.move_fast",   // B424: the TV box's decoder warmed once while it is a target (0 = none)
         "debug.privyhub.class_names",   // B425: a default device name shown as TV / Tablet / Phone, the form on the poll (0 = as before)
+        "debug.privyhub.switch_quiet",   // B437: told its game moved, a stream screen sends nothing more for it (0 = as before)
         "debug.privyhub.tap_lane",   // B426: the menu's 1-s reads on their own thread, apart from the presses' requests (0 = one thread)
         "debug.privyhub.n64_card_top",
         "debug.privyhub.hand_notice",   // B383: a close on a notice hands the notice to the menu's first frame (0 = none)
