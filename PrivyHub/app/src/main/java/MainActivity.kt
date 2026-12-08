@@ -16834,10 +16834,7 @@ private fun requestGameStateAction(
 
         // G3-S3: with identity_v2 on, the hub's media requests carry the
         // session header (never a third-party URL); off, today's factory.
-        val mediaSourceFactory =
-            DefaultMediaSourceFactory(
-                this
-            ).setDataSourceFactory(
+        val movieReads =
                 followFallback(
                 if (PrivyHubIdentity.isEnabled(this)) {
                     hubMediaDataSourceFactory(
@@ -16849,6 +16846,13 @@ private fun requestGameStateAction(
                     httpDataSourceFactory
                 }
                 )
+        val mediaSourceFactory =
+            DefaultMediaSourceFactory(
+                this
+            ).setDataSourceFactory(
+                // B428 (queue DL): a movie's index kept on the device once read (movie_move offered; live TV: as today)
+                if (!isLive && movieMoveOffered) com.safeiot.privyhub.streaming.MovieIndex.Factory(movieReads)
+                else movieReads
             )
 
 
@@ -17384,6 +17388,10 @@ private fun requestGameStateAction(
     @Volatile private var movieMoveSrc: String? = null
     @Volatile private var movieMoveHash = ""
     @Volatile private var movieMoveAwaiting: String? = null
+    /** B428 (queue DL): the request whose first picture the next beat says once more (its started call may be lost). */
+    @Volatile private var movieMoveSayPicture: String? = null
+    private var movieMoveAwaitingSrc = ""
+    private var movieMoveAwaitingAt = 0L
     private var movieMoveStages: com.safeiot.privyhub.streaming.MovieMove.Stages? = null
     private var movieMoveShownPickup: String? = null
     private var movieMoveShownNotice: String? = null
@@ -17406,6 +17414,31 @@ private fun requestGameStateAction(
         if (json == null) return
         mm.pickupFrom(json)?.let { movieMoveOnPickup(it) }
         mm.noticeFrom(json.optJSONObject("movie_notice"))?.let { movieMoveOnNotice(it) }
+        movieMoveReadIndexAhead(list)   // B428
+    }
+
+    /** B428 (queue DL): on the menu, while another device plays a movie this device could take, its index is read
+     *  ahead and kept ([com.safeiot.privyhub.streaming.MovieIndex]): no player, no decoder. The movie's file is found
+     *  in this device's own catalog by the hash the hub names it by; not found: nothing read. */
+    private fun movieMoveReadIndexAhead(list: List<com.safeiot.privyhub.streaming.MovieMove.Playing>) {
+        if (player != null || !movieMoveOffered) return
+        val host = getCompanionHost()
+        if (host.isBlank()) return
+        val want = list.firstOrNull { it.switchHere && it.movie.isNotEmpty() } ?: return
+        val pb = movieMoveFindByHash(want.movie)?.playback ?: return
+        val f = com.safeiot.privyhub.streaming.MovieMove.vodFile(pb.type, pb.port, pb.path) ?: return
+        val http = DefaultHttpDataSource.Factory()
+        com.safeiot.privyhub.streaming.MovieIndex.prefetch("http://$host:${f.port}${f.path}",
+            followFallback(if (PrivyHubIdentity.isEnabled(this)) hubMediaDataSourceFactory(this, http, host) else http))
+    }
+
+    private fun movieMoveFindByHash(hash: String, nodes: List<SourceNode> = rootNodes): SourceNode? {
+        for (n in nodes) {
+            val pb = n.playback
+            if (pb != null && com.safeiot.privyhub.streaming.MovieMove.playOnHash(pb.type, pb.path) == hash) return n
+            movieMoveFindByHash(hash, n.children)?.let { return it }
+        }
+        return null
     }
 
     /** "Playing on <name> · SWITCH HERE", one row a movie, in the status line while this device plays nothing.
@@ -17626,6 +17659,8 @@ private fun requestGameStateAction(
         val host = getCompanionHost()
         if (host.isBlank()) { request?.let { movieMoveTellStarted(it, false) }; return }
         movieMoveAwaiting = request
+        movieMoveAwaitingSrc = src                                   // B428
+        movieMoveAwaitingAt = android.os.SystemClock.uptimeMillis()
         movieMoveStages = stages
         statusText.text = text
         val node = movieMoveFind(src) ?: SourceNode(id = src, name = "the movie", nodeType = "source")
@@ -17673,8 +17708,15 @@ private fun requestGameStateAction(
         if (host.isBlank()) return
         networkExecutor.execute {
             try {
-                com.safeiot.privyhub.streaming.MovieMove.startedCall(request, ok).let {
+                val r = com.safeiot.privyhub.streaming.MovieMove.startedCall(request, ok).let {
                     httpPost("http://$host:$CONTROL_PORT${it.path}", form = it.form)
+                }
+                // B428 (queue DL): the hub had already given the movie back: this late picture stops itself
+                val back = com.safeiot.privyhub.streaming.MovieMove.givenBackFrom(
+                    try { JSONObject(r) } catch (_: Exception) { null })
+                if (ok && back != null) runOnUiThread {
+                    movieMoveSayPicture = null
+                    if (movieMoveBeating) movieMoveStopHere(back)
                 }
             } catch (error: Exception) {
                 Log.w(TAG, "movie started answer failed: ${error.javaClass.simpleName}")
@@ -17685,12 +17727,16 @@ private fun requestGameStateAction(
     /** Called from playMedia (a movie, not live TV): the first picture answers a waiting move; the beat starts. */
     private fun movieMoveAttach(exoPlayer: ExoPlayer, url: String, sourceId: String) {
         if (!movieMoveOffered) { movieMoveAwaiting = null; return }
+        // B428 (queue DL): a request left waiting (stopped before its picture) never answers for another start
+        if (!com.safeiot.privyhub.streaming.MovieMove.awaitingHolds(movieMoveAwaitingSrc, movieMoveAwaitingAt,
+                sourceId, android.os.SystemClock.uptimeMillis())) movieMoveAwaiting = null
         movieMoveSrc = sourceId
         movieMoveHash = com.safeiot.privyhub.streaming.MovieReport.movieHash(url)
         exoPlayer.addListener(object : Player.Listener {
             override fun onRenderedFirstFrame() {
                 val req = movieMoveAwaiting ?: return
                 movieMoveAwaiting = null
+                movieMoveSayPicture = req   // B428
                 movieMoveStages?.let {
                     it.picture(android.os.SystemClock.uptimeMillis())
                     Log.i(TAG, it.line())
@@ -17718,9 +17764,18 @@ private fun requestGameStateAction(
             val pos = p.currentPosition
             val state = if (p.playWhenReady) "playing" else "paused"
             val movie = movieMoveHash
+            // B428 (queue DL): while a moved movie starts here, the beat says how far it has got
+            val start = (movieMoveAwaiting ?: movieMoveSayPicture)?.let { req ->
+                val picture = movieMoveAwaiting == null
+                movieMoveSayPicture = null
+                com.safeiot.privyhub.streaming.MovieMove.Start(req,
+                    com.safeiot.privyhub.streaming.MovieMove.startWord(picture, false,
+                        p.duration != androidx.media3.common.C.TIME_UNSET, movieSession?.bytesRead() ?: 0L),
+                    movieSession?.bytesRead() ?: -1L)
+            }
             if (host.isNotBlank()) networkExecutor.execute {
                 try {
-                    val r = com.safeiot.privyhub.streaming.MovieMove.beatCall(src, movie, pos, state).let {
+                    val r = com.safeiot.privyhub.streaming.MovieMove.beatCall(src, movie, pos, state, start).let {
                         JSONObject(httpPost("http://$host:$CONTROL_PORT${it.path}", form = it.form))
                     }
                     val n = com.safeiot.privyhub.streaming.MovieMove.noticeFrom(r.optJSONObject("notice"))
@@ -17754,6 +17809,8 @@ private fun requestGameStateAction(
 
     /** This device's movie went to another: stop here without stopping the hub's source (the other device plays it). */
     private fun movieMoveStopHere(text: String) {
+        movieMoveAwaiting = null      // B428: a stop (moved away, or given back while starting) answers nothing more
+        movieMoveSayPicture = null
         releasePlayer()
         activeSourceId = null
         renderCurrentPage()

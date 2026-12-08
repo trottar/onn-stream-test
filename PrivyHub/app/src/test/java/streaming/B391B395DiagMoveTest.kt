@@ -185,7 +185,7 @@ class B391B395DiagMoveTest {
         assertEquals(MovieMove.Call("/plugins/games/movie-move",
             "target=c2&kind=move&src=s1&movie=0e019f1303ea&pos=61000"),
             MovieMove.moveCall("c2", "move", "s1", "0e019f1303ea", 61_000L))
-        assertEquals(MovieMove.Call("/plugins/games/movie-started", "request=r1&answer=failed"),
+        assertEquals(MovieMove.Call("/plugins/games/movie-started", "request=r1&answer=failed&gb=1"),   // B428: gb=1
             MovieMove.startedCall("r1", false))
     }
 

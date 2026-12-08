@@ -46,15 +46,54 @@ object MovieMove {
      *  form body, so the hub's access row never carries anything that names a movie. */
     data class Call(val path: String, val form: String)
 
-    fun beatCall(src: String, movie: String, posMs: Long, state: String): Call =
-        Call(BEAT_PATH, "src=${enc(src)}&movie=${enc(movie)}&pos=${posMs.coerceAtLeast(0L)}&state=${enc(state)}")
+    fun beatCall(src: String, movie: String, posMs: Long, state: String, start: Start? = null): Call =
+        Call(BEAT_PATH, "src=${enc(src)}&movie=${enc(movie)}&pos=${posMs.coerceAtLeast(0L)}&state=${enc(state)}" +
+            (start?.let { "&req=${enc(it.request)}&start=${enc(it.word)}&read=${it.read}" } ?: ""))
+
+    /**
+     * B428 (queue DL): what a second device says on its beat while a moved movie starts there — the request, its word
+     * (opened: the player made, nothing read; reading: the file's head and index being read; buffering: the index
+     * known, the place being read for the first frame; picture; failed) and the bytes read so far. The hub gives the
+     * movie back only when these stop coming (or say failed), never while they come, up to its ceiling.
+     */
+    data class Start(val request: String, val word: String, val read: Long)
+
+    fun startWord(picture: Boolean, failed: Boolean, indexKnown: Boolean, bytesRead: Long): String = when {
+        failed -> "failed"
+        picture -> "picture"
+        indexKnown -> "buffering"
+        bytesRead > 0L -> "reading"
+        else -> "opened"
+    }
+
+    /** B428: how long a moved movie's start may wait on its player (beyond the hub's ceiling of 16 s). */
+    const val AWAIT_MS = 20_000L
+
+    /** B428: a request still waiting answers only for the start it was made for: the same source, made by
+     *  movieMoveStartAt within [AWAIT_MS] (a movie opened later by hand never answers a stale request). */
+    fun awaitingHolds(awaitSrc: String, awaitAtMs: Long, src: String, nowMs: Long): Boolean =
+        awaitSrc.isNotEmpty() && awaitSrc == src && nowMs - awaitAtMs in 0L..AWAIT_MS
+
+    /** B428: the hub's answer to a started call or a beat, when it had already given the movie back: the words this
+     *  device stops itself with ("Given back to <the first device>"); null = play on. */
+    fun givenBackFrom(reply: JSONObject?): String? {
+        if (reply == null) return null
+        val n = reply.optJSONObject("notice")
+        return givenBack(reply.optBoolean("given_back", false), n?.optString("kind"), n?.optString("text"),
+            reply.optString("text"))
+    }
+
+    fun givenBack(flag: Boolean, noticeKind: String?, noticeText: String?, text: String?): String? =
+        if (flag || noticeKind == "given_back") (noticeText ?: "").ifBlank { text ?: "" }.ifBlank { "Given back" }
+        else null
 
     fun moveCall(target: String, kind: String, src: String, movie: String, posMs: Long): Call =
         Call(MOVE_PATH, "target=${enc(target)}&kind=${enc(kind)}&src=${enc(src)}&movie=${enc(movie)}" +
             "&pos=${posMs.coerceAtLeast(0L)}")
 
+    /** B428: `gb=1` says this build stops itself when the hub answers that it had already given the movie back. */
     fun startedCall(request: String, ok: Boolean): Call =
-        Call(STARTED_PATH, "request=${enc(request)}&answer=${if (ok) "started" else "failed"}")
+        Call(STARTED_PATH, "request=${enc(request)}&answer=${if (ok) "started" else "failed"}&gb=1")
 
     /** B400: a movie's hash before it plays here (a long-press Play on): the range rows' hash of its catalog path,
      *  the same as [MovieReport.movieHash] gives for its URL once it plays; "" when it is not a movie file. */
@@ -139,8 +178,9 @@ object MovieMove {
             it.optString("src"), it.optLong("pos_ms", -1L))
     }?.takeIf { it.kind.isNotEmpty() }
 
-    /** What a beat's answer asks of the playing device: nothing, or stop now with "Moved to <name>". */
-    fun stopsOnBeat(n: Notice?): Boolean = n?.kind == "moved"
+    /** What a beat's answer asks of the playing device: nothing, or stop now with "Moved to <name>" — or, B428, with
+     *  "Given back to <name>" when this device's start came after the hub gave the movie back. */
+    fun stopsOnBeat(n: Notice?): Boolean = n?.kind == "moved" || n?.kind == "given_back"
 
     /** B409: where the second device opens a moved movie: the hub's place as it comes (the lead already taken there,
      *  once); a place below 0 is the start. */

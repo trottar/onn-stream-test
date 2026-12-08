@@ -53,6 +53,9 @@ object MovieReportAndroid {
 
         private fun connWord(): String = connSaid()?.startWord ?: "unknown"
 
+        /** B428 (queue DL): the bytes read so far, said on a moved movie's start beats. */
+        fun bytesRead(): Long = record.bytesRead()
+
         /** The reads' listener, set on the movie's HTTP data source factory. */
         val transfers = object : TransferListener {
             override fun onTransferInitializing(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {}

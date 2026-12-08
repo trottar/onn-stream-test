@@ -32,6 +32,24 @@ and its game owner, read only). **Absent = today byte for byte**: nothing import
   devices, a game's and each movie's, with its kind, its holder's class and name, one entry each (none overwrites
   another). A game's Switch here pressed with no game running, while a movie plays, is answered with what is playing
   and where ([no_game_words]) instead of the game's bare words.
+- **B428 (queue DL), the give-back follows what the second device says, not a clock alone:** while it starts, the
+  second device's beat names the request and its start word (`req`, `start` = opened | reading | buffering | picture |
+  failed, `read` = bytes so far). A device that has said nothing is given back at [START_S], as before; one that has
+  said it is starting is given back only when it goes quiet for [QUIET_S] (and never before [START_S]) or at the
+  ceiling [CEILING_S]; `failed` gives back at once; `picture` closes it done, as `movie-started` does. Once a request
+  is given back, the second device's late picture is answered `given_back` ("Given back to <the first device>") and
+  it stops itself; once it is done, no give-back is ever sent. A device that sends no start word: today's rule and rows.
+  The states:
+
+  | the request            | the second device's last word   | the hub                                      |
+  |------------------------|---------------------------------|----------------------------------------------|
+  | pending (not picked)   | —                               | given back at [PICKUP_S] (`not_picked`)      |
+  | picked / switch        | none                            | given back at [START_S] (`no_picture`)       |
+  | picked / switch        | starting, beat < [QUIET_S] ago  | waits, up to [CEILING_S] (`ceiling`)         |
+  | picked / switch        | starting, beat >= [QUIET_S] ago | given back once past [START_S] (`quiet`)     |
+  | picked / switch        | failed                          | given back at once (`failed`)                |
+  | picked / switch        | picture (beat or started call)  | done; never given back                       |
+  | given back             | picture or any beat for it      | answered `given_back`: it stops itself       |
 - **Rows** (`movie_move` in the recovery log): classes, the names the users gave the devices, the movie's 12-hex hash,
   positions and ms; never a source id, title, path or address.
 """
@@ -52,6 +70,13 @@ BEAT_S = 2.0            # the playing device's light call; the "moved" notice of
 PLAY_FRESH_S = 8.0      # a play with no beat this long is gone (four beats missed)
 PICKUP_S = 2.5          # the target's menu polls once a second: not picked up in this long, the move is given back
 START_S = 6.0           # its first picture inside this from the press (twice the 3.0-s budget), else given back
+# B428 (queue DL): a second device that says it is starting is waited for while it keeps saying so
+QUIET_S = 5.0           # two and a half beats with no word: gone quiet (one lost beat is not quiet)
+CEILING_S = 16.0        # the slowest first picture on record is 7.85 s (the TV box, 12-08 18:15Z); the slowest the reads
+                        # allow (the index's 8.3 MB at the slowest path seen, 13 Mbit/s: 5.1 s, plus the TV box's first
+                        # parse 3.9 s, the head and the place 1.5 s, the app 0.5 s) about 11 s: twice the slowest seen
+START_WORDS = frozenset({"opened", "reading", "buffering", "picture", "failed"})
+GIVEN_BACK_TEXT = "Given back to {name}"
 LEAD_MS = 1000          # B409: the second device starts this much before the first's place (was 500: 451 ms after)
 NOTICE_S = 30.0
 ACTIONS = frozenset({"movie-beat", "movie-targets", "movie-move", "movie-switch", "movie-started"})
@@ -175,6 +200,11 @@ class _Req:
     closed_at: float | None = None
     told_first: bool = False
     stages: dict[str, int] = field(default_factory=dict)
+    # B428: the second device's start words (none: today's rule)
+    start_at: float | None = None
+    start_word: str = ""
+    start_read: int = -1
+    start_beats: int = 0
 
 
 class MovieMoves:
@@ -260,7 +290,12 @@ class MovieMoves:
             if req.kind != "switch" and req.state == "pending" and now - req.created > PICKUP_S:
                 self._give_back(req, "not_picked")
             elif now - req.created > START_S:
-                self._give_back(req, "no_picture")
+                if req.start_at is None:
+                    self._give_back(req, "no_picture")
+                elif now - req.created > CEILING_S:
+                    self._give_back(req, "ceiling")      # B428
+                elif now - req.start_at > QUIET_S:
+                    self._give_back(req, "quiet")        # B428
 
     def _give_back(self, req: _Req, why: str) -> None:
         req.state = "failed"
@@ -275,7 +310,11 @@ class MovieMoves:
         elif req.kind == "play":
             self.notices[req.from_id] = {"kind": "play_failed", "text": words.split(" The movie")[0],
                                          "request": req.id, "at": self._clock()}
-        self._row("movie_given_back", req, why=why, ms=int((self._clock() - req.created) * 1000))
+        extra: dict[str, Any] = {}
+        if req.start_at is not None:                   # B428 (a device with no start words: today's row)
+            extra = {"start_word": req.start_word, "start_read": req.start_read, "start_beats": req.start_beats,
+                     "quiet_ms": int((self._clock() - req.start_at) * 1000)}
+        self._row("movie_given_back", req, why=why, ms=int((self._clock() - req.created) * 1000), **extra)
 
     def _reason(self, cid: str) -> str | None:
         now = self._clock()
@@ -388,7 +427,7 @@ class MovieMoves:
         with self._lock:
             self._expire()
             if action == "movie-beat":
-                return self.beat(caller, q("src"), q("movie"), q("pos"), q("state"))
+                return self.beat(caller, q("src"), q("movie"), q("pos"), q("state"), q("req"), q("start"), q("read"))
             if action == "movie-targets":
                 return self.targets(caller)
             if action == "movie-move":
@@ -396,12 +435,48 @@ class MovieMoves:
             if action == "movie-switch":
                 return self.switch(caller, q("holder"))
             if action == "movie-started":
-                return self.started(caller, q("request"), q("answer") or "started")
+                return self.started(caller, q("request"), q("answer") or "started", q("gb") == "1")
         raise ValueError(f"Unknown movie action: {action}")
 
-    def beat(self, caller: Any, src: str, movie: str, pos: str, state: str) -> dict[str, Any]:
+    def _given_back_answer(self, req: _Req, out: dict[str, Any], via: str) -> dict[str, Any]:
+        """B428: the second device's word for a request already given back: it stops itself, in these words."""
+        text = GIVEN_BACK_TEXT.format(name=req.from_name or "the other device")
+        out["notice"] = {"kind": "given_back", "text": text, "request": req.id}
+        out.update(given_back=True, text=text)
+        self.plays.pop(req.to_id, None)
+        self._row("movie_late_stopped", req, via=via, after_ms=int((self._clock() - (req.closed_at or 0.0)) * 1000))
+        return out
+
+    def _start_word(self, cid: str, request: str, word: str, read: str, out: dict[str, Any]) -> dict[str, Any] | None:
+        """B428: a start word on the second device's beat. Returns the answer when the beat is answered by it."""
+        req = self.reqs.get(request)
+        if req is None or req.to_id != cid or word not in START_WORDS:
+            return None
+        if req.closed_at is not None:
+            return self._given_back_answer(req, out, "beat") if req.state == "failed" else None
+        if word == "failed":
+            self._give_back(req, "failed")
+            return None
+        if word == "picture":
+            self._done(req, "beat")
+            return None
+        req.start_at = self._clock()
+        req.start_word = word
+        req.start_beats += 1
+        try:
+            req.start_read = max(-1, int(read))
+        except ValueError:
+            pass
+        return None
+
+    def beat(self, caller: Any, src: str, movie: str, pos: str, state: str, request: str = "", start: str = "",
+             read: str = "") -> dict[str, Any]:
         cid = caller.client_id
         out: dict[str, Any] = {"ok": True, "plugin": "games", "movie": {"v": MOVIE_V, "beat_s": BEAT_S}}
+        if request and start:                         # B428 (no start word: today's beat)
+            said = self._start_word(cid, request, start, read, out)
+            if said is not None:
+                return said
         # a "moved" notice for this device (a Switch here pulled its movie away): said once, the play dropped
         note = self.notices.get(cid)
         if note is not None and note.get("kind") == "moved" and self._clock() - note["at"] <= NOTICE_S:
@@ -512,17 +587,27 @@ class MovieMoves:
             out["playback"] = pb
         return out
 
-    def started(self, caller: Any, request: str, answer: str) -> dict[str, Any]:
+    def started(self, caller: Any, request: str, answer: str, stops_itself: bool = False) -> dict[str, Any]:
         req = self.reqs.get(request)
         if req is None or req.to_id != caller.client_id:
             return {"ok": False, "plugin": "games", "refused": "unknown_request"}
         if req.closed_at is not None:
+            if req.state == "failed" and answer == "started" and (stops_itself or req.start_at is not None):
+                # B428: its picture came after the give-back: it stops itself (a device that says neither `gb=1` nor
+                # a start word, an older build, is answered as before)
+                return self._given_back_answer(req, {"ok": True, "plugin": "games", "state": req.state}, "started")
             return {"ok": True, "plugin": "games", "state": req.state}
         if answer != "started":
             self._give_back(req, "failed")
             return {"ok": True, "plugin": "games", "state": req.state}
+        self._done(req, "started")
+        return {"ok": True, "plugin": "games", "state": "done"}
+
+    def _done(self, req: _Req, via: str) -> None:
         req.state = "done"
         req.closed_at = self._clock()
         req.stages["picture_ms"] = round((req.closed_at - req.created) * 1000)
-        self._row("movie_done", req, **req.stages)
-        return {"ok": True, "plugin": "games", "state": "done"}
+        extra: dict[str, Any] = {}
+        if req.start_at is not None or via != "started":   # B428 (no start word: today's row)
+            extra = {"via": via, "start_beats": req.start_beats}
+        self._row("movie_done", req, **req.stages, **extra)
