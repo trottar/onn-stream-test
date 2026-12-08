@@ -130,6 +130,11 @@ def _line(environ: Mapping[str, str] | None, name: str) -> bool:
     return (env.get(name) or "").strip() == "1"
 
 
+def _remote_end_for(broker: Any, log: Callable[..., None]) -> Any:
+    import remote_end as _remote_end     # noqa: PLC0415  (B431: imported only under the line)
+    return _remote_end.RemoteEnd(broker, log)
+
+
 def inflight_enabled(environ: Mapping[str, str] | None = None) -> bool:
     return _line(environ, INFLIGHT_ENV)
 
@@ -169,6 +174,8 @@ class Switch:
         self.save_aside = save_aside_enabled(environ)   # B357 (absent: False)
         self.one_call = one_call_enabled(environ)       # B357 (absent: False)
         self.row_menu = _line(environ, ROW_MENU_ENV)    # B429 (absent: False, the owner rule as before)
+        # B431 (queue DO, the same line): a row's End tells the playing device first (absent line: None, never built)
+        self.remote_end = _remote_end_for(broker, log) if self.row_menu else None
         self.joined: set[str] = set()                 # B356: the requests already joined (one join per switch)
         self.kept: dict[str, Any] = {}                # B356: moves whose kept save may still be on disk
         self.switches: set[str] = set()               # B356: the requests a Switch here opened (not a move's)
@@ -321,6 +328,8 @@ class Switch:
         q = lambda k: ((query.get(k) or [""])[0] or "").strip()
         if self.save_aside and discard_aside is not None:       # B389
             self._discard_aside = discard_aside
+        if action == "cast-status" and self.remote_end is not None:   # B431: `re=1` / `ack=` noted; the broker answers
+            self.remote_end.note_status(caller, query)
         if action == "cast-poll":
             if caller.paired:
                 if q("sw") == "1":
@@ -368,6 +377,8 @@ class Switch:
                 if gated is not None:
                     return gated
             out = self.inflight_gate(caller, action, q("id"), discard_kept)
+            if out is None and action == "stop" and row_ok:
+                self._remote_end_hold(caller, q("saved"))       # B431 (absent line: never, row_ok is False)
             if out is not None or action in ("native-stream-start", "native-stream-stop", "launch", "stop"):
                 return out
         if action == "cast-answer" and self.fail_fast:
@@ -375,6 +386,8 @@ class Switch:
         if action == "cast-targets" and q("all") == "1":
             return self.targets(caller)
         if row_ok:
+            if action == "stop":
+                self._remote_end_hold(caller, q("saved"))       # B431
             return None
         if action in OWNER_ONLY or action in SILENT_FROM_OTHERS:
             return self.owner_gate(caller, action)
@@ -391,6 +404,20 @@ class Switch:
             self._row("row_menu_call", call=action, from_class=self.b._cls(caller.client_id),
                       from_name=caller.name, to_class=owner.cls, to_name=owner.name)
         return True
+
+    def _remote_end_hold(self, caller: Any, saved: str) -> None:
+        """B431: a row's End: the playing device told and its acknowledgement waited for (at most 1.5 s), then the
+        plugin's ordinary stop. A failure here never blocks the End."""
+        if self.remote_end is None:
+            return
+        try:
+            self.remote_end.end(caller, saved)
+        except Exception as exc:
+            self._row("remote_end_error", error=type(exc).__name__)
+
+    def remote_end_words(self, caller: Any) -> str | None:
+        """B431: after the plugin's stop, the asker's words ("Ended on <name>"), once; None without the line."""
+        return self.remote_end.take_words(caller) if self.remote_end is not None else None
 
     def owner_gate(self, caller: Any, action: str) -> dict[str, Any] | None:
         with self.b._lock:

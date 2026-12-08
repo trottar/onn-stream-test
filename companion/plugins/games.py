@@ -4988,6 +4988,53 @@ class GamesPlugin:
     STATE_REPLY_KEYS = ("accepted", "confirmed", "control", "verification", "replaced_existing",
                         "overwrite_requires_confirmation", "paused", "hotkey", "gc_states", "disc", "discs")
 
+    def _row_load_holder(self, query: dict[str, list[str]]) -> str | None:
+        """B432: the playing device's shown name when this Load is a row's (`row=1`, PRIVYHUB_MOVIE_MOVE) from a device
+        that does not play the game, and the game is playing (not paused); else None (today's load, unchanged)."""
+        sw = getattr(self, "_switch", None) if _switch is not None else None
+        if sw is None or not sw.row_menu or self._first(query, "row").strip() != "1":
+            return None
+        broker = self._cast_broker
+        caller = _cast.current_caller()
+        with broker._lock:
+            owner = broker.owner
+            if owner is None or owner.client_id == getattr(caller, "client_id", ""):
+                return None
+            name = owner.name or "the other device"
+        import row_load as _row_load     # noqa: PLC0415  (B432: imported only under the line)
+        return name if _row_load.playing(self._emulator.status()) else None
+
+    def _row_load_playing(self, slot: int, holder_name: str) -> dict[str, Any]:
+        """B432: pause, the same load and check, resume; the rows and the playing device's word."""
+        import row_load as _row_load     # noqa: PLC0415
+
+        def _load() -> dict[str, Any]:
+            try:
+                p = self._emulator.load_state(slot)
+                p = self._emulator.disc_after_load(p)
+            except Exception as exc:
+                self._state_reply_row("load-state", slot, error=exc)
+                raise
+            self._state_reply_row("load-state", slot, p)
+            return p
+
+        try:
+            payload = _row_load.load_playing(self._emulator, slot, _load, holder_name, self._recovery._log)
+        finally:
+            event = getattr(self._emulator, "_n64_continue_event", None)
+            if isinstance(event, dict):
+                self._recovery._log(str(event.get("event")), **{k: v for k, v in event.items() if k != "event"})
+                self._emulator._n64_continue_event = None
+        if payload.get("ok", True) is not False:
+            caller = _cast.current_caller()
+            broker = self._cast_broker
+            with broker._lock:
+                owner = broker.owner
+                if owner is not None:
+                    broker._notice(owner.client_id, "said", _row_load.LOADED_HERE_WORDS.format(
+                        slot=slot, name=getattr(caller, "name", "") or "another device"))
+        return payload
+
     def _state_reply_row(self, action: str, slot: Any, payload: Any = None, error: BaseException | None = None) -> None:
         try:
             if (os.environ.get("PRIVYHUB_STATE_REPLY_ROWS") or "").strip() == "0":
@@ -5470,6 +5517,10 @@ class GamesPlugin:
                 else:
                     # B65: an N64 load's row (continue_load / continue_skipped); None for every other system
                     self._emulator._n64_continue_event = None
+                    # B432 (PRIVYHUB_MOVIE_MOVE): a row's Load on a game that is playing: paused, loaded, resumed
+                    _held_by = self._row_load_holder(query)
+                    if _held_by is not None:
+                        return self._row_load_playing(slot, _held_by)
                     try:
                         payload = self._emulator.load_state(
                             slot
@@ -5571,6 +5622,11 @@ class GamesPlugin:
                     payload["native_stream"] = self._native_stream.end_game_session()
                 except NativeStreamError as exc:
                     payload["native_stream_warning"] = str(exc)
+                # B431 (PRIVYHUB_MOVIE_MOVE): a row's End answers the asker "Ended on <name>" (absent line: no key)
+                if _switch is not None and getattr(self, "_switch", None) is not None:
+                    _words = self._switch.remote_end_words(_cast.current_caller())
+                    if _words:
+                        payload["ended_text"] = _words
                 return payload
 
             # B88: the onn's Patches… → Save is a POST (the GET stays for the same call)

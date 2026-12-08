@@ -14090,7 +14090,7 @@ class MainActivity : AppCompatActivity() {
                             endAfterSave
                         ) {
                             {
-                                stopGameOnCompanion()
+                                stopGameOnCompanion(savedSlot = slot)   // B431: the playing device is told the slot
                             }
                         } else {
                             onSuccess
@@ -14463,7 +14463,10 @@ private fun requestGameStateAction(
                 runOnUiThread {
                     statusText.text =
                         if (loading) {
-                            "Loaded $detailLabel"
+                            // B432: a row's Load on a playing game: the hub's "Loaded slot N on <name>" (else as before)
+                            com.safeiot.privyhub.streaming.RemoteEnd.askerWords(movieMoveOffered,
+                                if (result.optBoolean("resumed", false)) result.optString("text") else "",
+                                "Loaded $detailLabel")
                         } else {
                             "Saved $detailLabel"
                         }
@@ -14791,7 +14794,7 @@ private fun requestGameStateAction(
 
 
     // B407: [onEnded] runs once the hub answered the end (null = today's end, nothing after)
-    private fun stopGameOnCompanion(onEnded: (() -> Unit)? = null) {
+    private fun stopGameOnCompanion(onEnded: (() -> Unit)? = null, savedSlot: Int? = null) {
 
         val host =
             getCompanionHost()
@@ -14824,7 +14827,9 @@ private fun requestGameStateAction(
                         httpPost(
                             "http://$host:$CONTROL_PORT" +
                                 "/plugins/games/stop" +
-                                com.safeiot.privyhub.streaming.RowMenu.gameRowQuery(movieMoveOffered, castOwnedHere).replaceFirst("&", "?")   // B429
+                                com.safeiot.privyhub.streaming.RowMenu.gameRowQuery(movieMoveOffered, castOwnedHere).replaceFirst("&", "?") +   // B429
+                                com.safeiot.privyhub.streaming.RemoteEnd.savedSuffix(   // B431: `saved=N` after the box's Save
+                                    com.safeiot.privyhub.streaming.RowMenu.gameRowQuery(movieMoveOffered, castOwnedHere), savedSlot)
                         )
                     )
                 // B429: a refusal in the hub's words, never "Game ended" (offered only; off: as before)
@@ -14843,7 +14848,9 @@ private fun requestGameStateAction(
 
                     statusText.text =
                         if (graceful) {
-                            "Game ended"
+                            // B431: a row's End: the hub's "Ended on <name>" (off, or none: as before)
+                            com.safeiot.privyhub.streaming.RemoteEnd.askerWords(movieMoveOffered,
+                                json.optString("ended_text"), "Game ended")
                         } else {
                             "Game ended with forced shutdown"
                         }

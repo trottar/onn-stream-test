@@ -843,6 +843,10 @@ open class NativeStreamActivity :
         }
     }
 
+    /** B431 / B432 (queue DO): the read says `re=1`, an "ended" notice is acknowledged, a "said" one shown once. */
+    private val remoteEndOn: Boolean by lazy { MovieMove.fromSystem() }
+    @Volatile private var remoteEndSaid: String? = null
+
     /** One read of the cast status (closes on a notice); false = not started (no host, or a read in flight). */
     private fun castWatchRead(): Boolean {
         run {
@@ -851,14 +855,35 @@ open class NativeStreamActivity :
             castWatchBusy = true
             thread(start = true, isDaemon = true, name = "PrivyHub-Cast-Watch") {
                 try {
-                    val n = JSONObject(httpPost("http://$host:$CONTROL_PORT" + Cast.STATUS_PATH, readTimeoutMs = 3_000))
+                    val n = JSONObject(httpPost("http://$host:$CONTROL_PORT" + RemoteEnd.statusPath(remoteEndOn),
+                        readTimeoutMs = 3_000))   // B431: `re=1` under debug.privyhub.movie_move (off: as before)
                         .optJSONObject("notice")
                     if (n != null) {
                         val notice = Cast.Notice(n.optString("kind"), n.optString("text"), n.optString("request"),
                             n.optBoolean("resume", false), n.optDouble("age_s", 1e9))
                         val openMs = android.os.SystemClock.elapsedRealtime() - castOpenedAt
-                        if (Cast.closesStream(notice) && Cast.noticeIsNew(notice, openMs)) {
-                            closeOnNotice(notice)   // B375 / B378 (B383: the notice handed to the menu)
+                        when (RemoteEnd.step(remoteEndOn, notice, openMs, castClosingOnNotice)) {
+                            RemoteEnd.Step.CLOSE -> closeOnNotice(notice)   // B375 / B378 (B383: handed to the menu)
+                            // B431: a row's End on another device: closing first (no reconnect from here), then the ack
+                            RemoteEnd.Step.CLOSE_AND_ACK -> {
+                                closeOnNotice(notice)
+                                try {
+                                    httpPost("http://$host:$CONTROL_PORT" + RemoteEnd.ackPath(notice.request.orEmpty()),
+                                        readTimeoutMs = 1_500)
+                                    Log.i(OverlayRuntime.TAG, "remote end: acknowledged")
+                                } catch (_: Exception) {
+                                    // the hub ends it at its own 1.5 s
+                                }
+                            }
+                            // B432: a row's Load on this game: its word once, nothing closed
+                            RemoteEnd.Step.SAY -> if (remoteEndSaid != Cast.noticeKey(notice)) {
+                                remoteEndSaid = Cast.noticeKey(notice)
+                                runOnUiThread {
+                                    if (!isFinishing) android.widget.Toast.makeText(this@NativeStreamActivity,
+                                        notice.text, android.widget.Toast.LENGTH_LONG).show()
+                                }
+                            }
+                            RemoteEnd.Step.NOTHING -> Unit
                         }
                     }
                 } catch (_: Exception) {
