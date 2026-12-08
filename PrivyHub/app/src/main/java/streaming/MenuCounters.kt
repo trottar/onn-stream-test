@@ -34,21 +34,24 @@ object MenuCounters {
         private var pollFails = 0L
         private var taps = 0L
         private var tapWorstMs = 0L
+        private var focusMoved = 0L   // B430 (queue DN): the focus moved by the app itself (the rows' code)
 
         @Synchronized fun menuDrawn() { menuDraws++ }
         @Synchronized fun rowsRebuilt() { rowsRebuilt++ }
         @Synchronized fun bannerDrawn() { bannerDraws++ }
         @Synchronized fun poll(ok: Boolean) { polls++; if (!ok) pollFails++ }
+        @Synchronized fun focusMoved() { focusMoved++ }
         @Synchronized fun tap(waitMs: Long) { taps++; if (waitMs > tapWorstMs) tapWorstMs = waitMs }
 
         @Synchronized fun peek(): Map<String, Long> = linkedMapOf(
             "menu_draws" to menuDraws, "rows_rebuilt" to rowsRebuilt, "banner_draws" to bannerDraws,
-            "polls" to polls, "poll_fails" to pollFails, "taps" to taps, "tap_worst_ms" to tapWorstMs)
+            "polls" to polls, "poll_fails" to pollFails, "taps" to taps, "tap_worst_ms" to tapWorstMs,
+            "focus_moved" to focusMoved)
 
         /** The minute's counts, then zero; null when nothing was counted. */
         @Synchronized fun take(): Map<String, Long>? {
             val out = peek()
-            menuDraws = 0; rowsRebuilt = 0; bannerDraws = 0; polls = 0; pollFails = 0; taps = 0; tapWorstMs = 0
+            menuDraws = 0; rowsRebuilt = 0; bannerDraws = 0; polls = 0; pollFails = 0; taps = 0; tapWorstMs = 0; focusMoved = 0
             return if (out.values.all { it == 0L }) null else out
         }
     }

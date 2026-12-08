@@ -43,7 +43,7 @@ object BuildIdentity {
         "debug.privyhub.mapping_picture",
         "debug.privyhub.conn_fallback",   // B395: the Tailscale app as the own connection's fallback (0 = none; B399: unset on the TV class = none, 1 = on)
         "debug.privyhub.decoder",   // B330: the software decoder at every start (debug only)
-        "debug.privyhub.movie_move",   // B394: a movie moves between devices like a game (0 = none); B417-B419: the lines' rows, STOP one press; B423: Move to inside STOP's box; B428: start words on the beat, a late picture stops itself, the index kept and read ahead; B429: the card only where it plays, the row's menu, no Move to in END or STOP (0 = as before)
+        "debug.privyhub.movie_move",   // B394: a movie moves between devices like a game (0 = none); B417-B419: the lines' rows, STOP one press; B423: Move to inside STOP's box; B428: start words on the beat, a late picture stops itself, the index kept and read ahead; B429: the card only where it plays, the row's menu, no Move to in END or STOP; B430: the rows hold still (0 = as before)
         "debug.privyhub.movie_report",   // B392: a movie's own record to the hub (0 = none)
         "debug.privyhub.move_fast",   // B424: the TV box's decoder warmed once while it is a target (0 = none)
         "debug.privyhub.class_names",   // B425: a default device name shown as TV / Tablet / Phone, the form on the poll (0 = as before)

@@ -17583,38 +17583,102 @@ private fun requestGameStateAction(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }.also { playingLinesHost = it }
         host.visibility = if (shown) View.VISIBLE else View.GONE
-        val key = if (shown) lines.joinToString("/") { it.key } else ""
-        if (key == playingLinesKey) return
-        playingLinesKey = key
-        host.removeAllViews()
-        com.safeiot.privyhub.streaming.MenuCounters.counts.rowsRebuilt()   // B426
-        if (!shown) return
-        val d = resources.displayMetrics.density
-        for (line in lines) {
-            val row = TextView(this).apply {
-                text = line.text
-                textSize = pl.ROW_TEXT_SP
-                setTextColor(0xFFFFFFFF.toInt())
-                isSingleLine = false          // the name never cut: the row wraps
-                setPadding((pl.ROW_PAD_H_DP * d).toInt(), (pl.ROW_PAD_V_DP * d).toInt(),
-                    (pl.ROW_PAD_H_DP * d).toInt(), (pl.ROW_PAD_V_DP * d).toInt())
-                setBackgroundResource(R.drawable.mode_button_background)   // the menu's own look
-                // B429: every row opens its menu (offered); else the Switch here rows only, as before
-                val pressable = com.safeiot.privyhub.streaming.RowMenu.rowPressable(movieMoveOffered, line)
-                isFocusable = pressable
-                isClickable = pressable
-                if (pressable) setOnClickListener { playingLinesPress(line) }
-            }
-            host.addView(row, android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                val gap = (pl.ROW_GAP_DP * d).toInt()
-                setMargins(gap * 4, gap, gap * 4, gap)
-            })
+        // B430 (queue DN): the rows hold still -- changed only when the set of rows or a row's words change, and then
+        // in place (a row's text set, a row added or taken away); the rows that stay are never made again, so the
+        // TV's focus and a press that began on a row stay on it across any number of polls
+        val now = if (shown) lines else emptyList()
+        val rh = com.safeiot.privyhub.streaming.RowsHold
+        val plan = rh.plan(playingLinesDrawn, now, host.focusedChild?.tag as? String)
+        playingLinesDrawn = now
+        playingLinesKey = now.joinToString("/") { it.key }
+        if (plan.changed) {
+            com.safeiot.privyhub.streaming.MenuCounters.counts.rowsRebuilt()   // B426; B430: a real change only
+            playingLinesApply(host, plan, now)
         }
         // B429: the card left while it held the TV's focus: the focus goes to the first row
-        if (rowMenuFocusToRow) {
+        if (rowMenuFocusToRow && shown) {
             rowMenuFocusToRow = false
-            host.getChildAt(0)?.takeIf { it.isFocusable }?.requestFocus()
+            if (host.getChildAt(0)?.takeIf { it.isFocusable }?.requestFocus() == true)
+                com.safeiot.privyhub.streaming.MenuCounters.counts.focusMoved()
+        }
+    }
+
+    /** B430: the rows drawn (what the planner compares the poll's rows to). */
+    private var playingLinesDrawn: List<com.safeiot.privyhub.streaming.PlayingLines.Line> = emptyList()
+
+    /** B430: one row's view; its tag is what it names, its press goes to the row as it is when released. */
+    private fun playingLinesRowView(line: com.safeiot.privyhub.streaming.PlayingLines.Line): TextView {
+        val pl = com.safeiot.privyhub.streaming.PlayingLines
+        val d = resources.displayMetrics.density
+        return TextView(this).apply {
+            tag = com.safeiot.privyhub.streaming.RowsHold.identity(line)
+            textSize = pl.ROW_TEXT_SP
+            setTextColor(0xFFFFFFFF.toInt())
+            isSingleLine = false          // the name never cut: the row wraps
+            setPadding((pl.ROW_PAD_H_DP * d).toInt(), (pl.ROW_PAD_V_DP * d).toInt(),
+                (pl.ROW_PAD_H_DP * d).toInt(), (pl.ROW_PAD_V_DP * d).toInt())
+            setBackgroundResource(R.drawable.mode_button_background)   // the menu's own look
+            setOnClickListener { v ->
+                com.safeiot.privyhub.streaming.RowsHold.pressTarget(v.tag as String, playingLinesDrawn)
+                    ?.let { playingLinesPress(it) }
+            }
+            playingLinesRowWords(this, line)
+        }
+    }
+
+    /** B430: a row's words and whether it takes a press, set in place. */
+    private fun playingLinesRowWords(row: TextView, line: com.safeiot.privyhub.streaming.PlayingLines.Line) {
+        row.text = line.text
+        // B429: every row opens its menu (offered); else the Switch here rows only, as before
+        val pressable = com.safeiot.privyhub.streaming.RowMenu.rowPressable(movieMoveOffered, line)
+        row.isFocusable = pressable
+        row.isClickable = pressable
+    }
+
+    private fun playingLinesRowParams(): android.widget.LinearLayout.LayoutParams {
+        val gap = (com.safeiot.privyhub.streaming.PlayingLines.ROW_GAP_DP * resources.displayMetrics.density).toInt()
+        return android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(gap * 4, gap, gap * 4, gap) }
+    }
+
+    /** B430: the plan applied in place. The focus is moved before a focused row is taken away (never to a tile). */
+    private fun playingLinesApply(host: android.widget.LinearLayout,
+                                  plan: com.safeiot.privyhub.streaming.RowsHold.Plan,
+                                  now: List<com.safeiot.privyhub.streaming.PlayingLines.Line>) {
+        val rh = com.safeiot.privyhub.streaming.RowsHold
+        val counts = com.safeiot.privyhub.streaming.MenuCounters.counts
+        fun viewOf(id: String): View? = (0 until host.childCount).map { host.getChildAt(it) }.firstOrNull { it.tag == id }
+        if (plan.reordered) {
+            // the rows that stay came in another order: laid out again, the same views (the focus kept on its row)
+            val focusedId = host.focusedChild?.tag as? String
+            val kept = (0 until host.childCount).map { host.getChildAt(it) }.associateBy { it.tag as String }
+            host.removeAllViews()
+            for (line in now) {
+                val v = (kept[rh.identity(line)] as? TextView)?.also { playingLinesRowWords(it, line) }
+                    ?: playingLinesRowView(line)
+                host.addView(v, playingLinesRowParams())
+            }
+            val to = (plan.focus as? com.safeiot.privyhub.streaming.RowsHold.Focus.ToRow)?.identity ?: focusedId
+            if (plan.focus is com.safeiot.privyhub.streaming.RowsHold.Focus.ToStop) {
+                if (stopButton.requestFocus()) counts.focusMoved()
+            } else if (to != null && viewOf(to)?.requestFocus() == true) counts.focusMoved()
+            return
+        }
+        // the focus first, off a row that goes (to the next row, else the one before, else STOP)
+        when (val f = plan.focus) {
+            is com.safeiot.privyhub.streaming.RowsHold.Focus.ToRow ->
+                if (viewOf(f.identity)?.requestFocus() == true) counts.focusMoved()
+            is com.safeiot.privyhub.streaming.RowsHold.Focus.ToStop -> if (stopButton.requestFocus()) counts.focusMoved()
+            else -> Unit
+        }
+        for (id in plan.removed) viewOf(id)?.let { host.removeView(it) }
+        for ((index, line) in plan.added) host.addView(playingLinesRowView(line), index.coerceIn(0, host.childCount),
+            playingLinesRowParams())
+        for (line in plan.retexted) (viewOf(rh.identity(line)) as? TextView)?.let { playingLinesRowWords(it, line) }
+        val f = plan.focus
+        if (f is com.safeiot.privyhub.streaming.RowsHold.Focus.ToRow && host.focusedChild?.tag != f.identity &&
+            plan.added.any { rh.identity(it.second) == f.identity }) {
+            if (viewOf(f.identity)?.requestFocus() == true) counts.focusMoved()
         }
     }
 
@@ -17641,11 +17705,13 @@ private fun requestGameStateAction(
 
     /** The game's card goes (it plays elsewhere): the whole bar, its picture box, SAVE, LOAD and END with it. */
     private fun rowMenuCardLeaves() {
+        // B430 (queue DN): asked at every poll while a game plays elsewhere; the card already gone, nothing to do (it
+        // blanked the rows' compare here and rebuilt them all once a second, the TV's focus and a press lost with them)
+        if (com.safeiot.privyhub.streaming.RowsHold.cardAlreadyGone(rowMenuHidCard, nowPlayingBar.visibility == View.VISIBLE)) return
         if (nowPlayingBar.hasFocus()) rowMenuFocusToRow = true
         rowMenuHidCard = true
         hideNowPlaying()
-        playingLinesKey = ""   // the rows drawn again (the TV's focus goes to the first)
-        playingLinesRedraw()
+        playingLinesRedraw()   // the rows as they are (the TV's focus to the first row when the card held it)
     }
 
     private fun rowMenuShow(line: com.safeiot.privyhub.streaming.PlayingLines.Line) {
