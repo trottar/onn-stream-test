@@ -17,7 +17,10 @@ object MovieMove {
     /** The budget from the press to the movie playing on the second device (written down per stage, not enforced). */
     const val BUDGET_MS = 3_000L
     /** The second device starts this much before the first's place (the hub already took its own lead off: this is
-     *  only for a place the app works out itself, a give-back's RESUME). */
+     *  only for a place the app works out itself, a give-back's RESUME). B409 (queue DH): the second device's lead of
+     *  one second is the hub's alone (`movie_move.LEAD_MS`): a pickup's `pos_ms` ([pickupFrom] through [openAt]) and a
+     *  Switch here's answer (MainActivity's `movieMoveSwitchHere`) are opened as they come, never led twice; a RESUME
+     *  takes the hub's place as it comes too ([resumeAt]). */
     const val LEAD_MS = 500L
 
     fun on(value: String?): Boolean = value?.trim() != "0"
@@ -90,7 +93,7 @@ object MovieMove {
 
     fun pickupFrom(reply: JSONObject?): Pickup? = reply?.optJSONObject("movie_pickup")?.let {
         Pickup(it.optString("request"), it.optString("kind"), it.optString("src"), it.optString("movie"),
-            it.optLong("pos_ms", 0L), it.optString("from_name"), it.optString("text"), vodFileFrom(it))
+            openAt(it.optLong("pos_ms", 0L)), it.optString("from_name"), it.optString("text"), vodFileFrom(it))
     }?.takeIf { it.request.isNotEmpty() && it.src.isNotEmpty() }
 
     /** B402: a movie file's place on the hub's media server, as a pickup or a Switch here answer hands it (the hub's
@@ -135,6 +138,10 @@ object MovieMove {
 
     /** What a beat's answer asks of the playing device: nothing, or stop now with "Moved to <name>". */
     fun stopsOnBeat(n: Notice?): Boolean = n?.kind == "moved"
+
+    /** B409: where the second device opens a moved movie: the hub's place as it comes (the lead already taken there,
+     *  once); a place below 0 is the start. */
+    fun openAt(hubPosMs: Long): Long = hubPosMs.coerceAtLeast(0L)
 
     /** Where a RESUME after a give-back starts: the hub's place, else the app's own place at the press. */
     fun resumeAt(hubPosMs: Long, ownPosAtPressMs: Long): Long =

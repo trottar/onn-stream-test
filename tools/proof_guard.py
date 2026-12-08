@@ -14,8 +14,11 @@ runner BEFORE its restart and run as the user (no sudo), ends the proof by itsel
     python3 $G register --dir $D --kind pid --name sink1 --pid N      # every scripted device, sink, listener, watcher
     python3 $G register --dir $D --kind device --name "Proof switch"  # the proof's own device names (a game they own
                                                                       # is the proof's; any other owner is real)
-    python3 $G beat --dir $D                 # between steps; at least once a minute
-    python3 $G wait --dir $D --seconds 300   # a long wait that beats every 30 s
+    python3 $G register --dir $D --kind addr --own-addr A   # B413: the proof's own addresses (the emulator's, the
+                                                            # scripted devices'); their movie reads are not a real device
+                                                            # watching (also `start --own-addr A`, repeatable)
+    python3 $G beat --dir $D                 # between steps; at least once a minute; exits 4 once the guard has fired
+    python3 $G wait --dir $D --seconds 300   # a long wait that beats every 30 s; exits 4 once the guard has fired
     python3 $G end --dir $D                  # the proof's own end has run: the guard stops, changing nothing
 
 When it fires (heartbeat older than 10 min, or the limit passed), in this order, each step once:
@@ -34,6 +37,10 @@ first and never repeats a done step (a restart begun is never begun twice).
 What it cannot stop: a hub that hangs or loses power (the guard is a process on it); a guard killed and not started
 again; anything not registered; a real device's own game or movie (by design). It needs nothing from the outside, so a
 hub cut off from the internet does not stop it. Addresses, serials, titles and ids are never written to its rows.
+
+B413 (queue DH): the proof's own addresses are held only in the guard's state file (mode 0600, its own folder), never
+in a row, a log or its printed output (a count only); a movie read from one of them is the proof's, not a real device
+watching. A runner that beats or waits after the guard has fired gets exit 4 and stops by itself.
 """
 
 from __future__ import annotations
@@ -51,6 +58,7 @@ import urllib.request
 from pathlib import Path
 
 SILENT_S = 600          # the runner silent for 10 minutes
+FIRED_EXIT = 4          # B413: `beat` / `wait` once the guard has fired: the runner stops
 LOOK_S = 60             # a real device playing or watching: look again every minute
 TICK_S = 30             # the watch loop's own tick
 MOVIE_QUIET_S = 180     # a real device's movie read in the last 3 minutes: it is watching
@@ -59,6 +67,12 @@ HUB = "http://127.0.0.1:8765"
 STEPS = ("stop_game", "stop_movie", "emulator", "adb_server", "processes", "pairings", "dropin", "daemon_reload",
          "restart", "lines")
 PICTURE = (".png", ".jpg", ".jpeg", ".webp")
+
+
+def _norm_addr(a: str) -> str:
+    """B413: one spelling per address (an IPv4 seen through an IPv6 socket, brackets, case)."""
+    a = a.strip().strip("[]").lower()
+    return a[7:] if a.startswith("::ffff:") else a
 
 
 def _ts(t: float) -> str:
@@ -71,6 +85,7 @@ class Effects:
     def __init__(self, movie_log: Path | None = None) -> None:
         self.movie_log = movie_log
         self._movie_pos: int | None = None
+        self.own_addrs: set[str] = set()     # B413: the proof's own addresses, set by the guard from its state
 
     def now(self) -> float:
         return time.time()
@@ -124,8 +139,8 @@ class Effects:
         return sorted({e.split(b"=", 1)[0].decode() for e in env if e.startswith(b"PRIVYHUB_")})
 
     def real_movie_reads(self) -> int:
-        """New movie reads (not pictures) in the movie server's log from anything but this machine since the last look.
-        Counts only; no address is kept."""
+        """New movie reads (not pictures) in the movie server's log from anything but this machine and the proof's own
+        addresses (B413) since the last look. Counts only; no address is kept."""
         if self.movie_log is None or not self.movie_log.exists():
             return 0
         n = 0
@@ -144,6 +159,8 @@ class Effects:
                 if "/box_art/" in path or "/thumb" in path or path.split("?")[0].endswith(PICTURE):
                     continue
                 if addr.startswith("127.") or addr == "::1":
+                    continue
+                if _norm_addr(addr) in self.own_addrs:     # B413: the proof's own device, not a real one
                     continue
                 n += 1
             self._movie_pos = f.tell()
@@ -168,7 +185,10 @@ class Guard:
 
     def _save(self, st: dict) -> None:
         tmp = self.state_p.with_suffix(".tmp")
-        tmp.write_text(json.dumps(st, indent=1, sort_keys=True))
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)   # B413: it may hold the proof's addresses
+        with os.fdopen(fd, "w") as f:
+            f.write(json.dumps(st, indent=1, sort_keys=True))
+        os.chmod(tmp, 0o600)
         os.replace(tmp, self.state_p)
 
     def row(self, step: str, status: str, said: str, **extra) -> None:
@@ -190,11 +210,16 @@ class Guard:
                 pass   # a row cut short by a power-off
         return out
 
+    def fired(self) -> bool:
+        """B413: the guard has fired (its rows say so); a runner still beating is late and must stop."""
+        return any(r.get("step") == "fired" for r in self.rows())
+
     def done_steps(self) -> set[str]:
         return {r["step"] for r in self.rows() if r.get("status") == "done"}
 
     # ---- the runner's side ----
-    def start(self, limit_min: float, dropin: str | None, pairings: str | None, pairings_copy: str | None) -> int:
+    def start(self, limit_min: float, dropin: str | None, pairings: str | None, pairings_copy: str | None,
+              own_addrs: list[str] | None = None) -> int:
         self.d.mkdir(parents=True, exist_ok=True)
         prev = self.rows()
         if prev:
@@ -216,15 +241,16 @@ class Guard:
         now = self.fx.now()
         st = {"limit_at": now + limit_min * 60, "started_at": now, "lines_before": lines,
               "dropin": dropin, "pairings": pairings, "pairings_copy": pairings_copy,
-              "emulator": None, "pids": [], "devices": [], "restart_begun": False, "guard_pid": None}
+              "emulator": None, "pids": [], "devices": [], "restart_begun": False, "guard_pid": None,
+              "own_addrs": sorted({_norm_addr(a) for a in (own_addrs or []) if a.strip()})}
         self._save(st)
         self.beat()
         self.row("start", "done", f"guard set: limit {limit_min:g} min; the companion's lines before: "
-                 f"{len(lines) if lines is not None else 'unread'}")
+                 f"{len(lines) if lines is not None else 'unread'}; the proof's own addresses: {len(st['own_addrs'])}")
         return 0
 
     def register(self, kind: str, name: str | None, pid: int | None, serial: str | None,
-                 adb_port: int | None) -> int:
+                 adb_port: int | None, own_addr: str | None = None) -> int:
         st = self.state()
         if kind == "emulator":
             st["emulator"] = {"pid": pid, "start": self.fx.proc_start(pid) if pid else None,
@@ -236,6 +262,11 @@ class Guard:
         elif kind == "device":
             st["devices"].append(name)
             said = "a proof device name registered"
+        elif kind == "addr":                         # B413: held in the state only; the row says a count
+            if not own_addr or not own_addr.strip():
+                raise SystemExit("register --kind addr needs --own-addr")
+            st["own_addrs"] = sorted(set(st.get("own_addrs") or []) | {_norm_addr(own_addr)})
+            said = f"a proof address registered ({len(st['own_addrs'])} in all)"
         else:
             raise SystemExit(f"unknown kind {kind}")
         self._save(st)
@@ -246,13 +277,16 @@ class Guard:
         self.beat_p.write_text(_ts(self.fx.now()) + "\n")
         os.utime(self.beat_p, (self.fx.now(), self.fx.now()))
 
-    def wait(self, seconds: float) -> None:
+    def wait(self, seconds: float) -> bool:
+        """Beats every 30 s; False (and at once) when the guard has fired (B413): the runner stops."""
         end = self.fx.now() + seconds
         while True:
+            if self.fired():
+                return False
             self.beat()
             left = end - self.fx.now()
             if left <= 0:
-                return
+                return True
             self.fx.sleep(min(30.0, left))
 
     def end(self) -> None:
@@ -283,6 +317,7 @@ class Guard:
         """'playing' / 'watching' / None. A game whose owner is not one of the proof's names is a real device's; an
         unreadable status counts as busy (never restart blind)."""
         st = self.state()
+        self.fx.own_addrs = set(st.get("own_addrs") or [])     # B413: the proof's own reads are not a real device's
         n = self.fx.real_movie_reads()
         if n:
             self._last_real_movie = self.fx.now()
@@ -486,20 +521,27 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--dropin")
     ap.add_argument("--pairings")
     ap.add_argument("--pairings-copy")
-    ap.add_argument("--kind", choices=["emulator", "pid", "device"])
+    ap.add_argument("--kind", choices=["emulator", "pid", "device", "addr"])
     ap.add_argument("--name")
     ap.add_argument("--pid", type=int)
     ap.add_argument("--serial")
     ap.add_argument("--adb-port", type=int)
+    ap.add_argument("--own-addr", action="append", default=[])   # B413: start (repeatable) or register --kind addr
     ap.add_argument("--seconds", type=float, default=0)
     ap.add_argument("--movie-log", default=str(Path(__file__).resolve().parents[1] / "logs" / "server.log"))
     a = ap.parse_args(argv)
     g = Guard(Path(a.dir).expanduser(), Effects(Path(a.movie_log)))
     if a.cmd == "start":
-        return g.start(a.limit_min, a.dropin, a.pairings, a.pairings_copy)
+        return g.start(a.limit_min, a.dropin, a.pairings, a.pairings_copy, a.own_addr)
     if a.cmd == "register":
-        return g.register(a.kind, a.name, a.pid, a.serial, a.adb_port)
+        if a.kind == "addr" and len(a.own_addr) != 1:
+            print("register --kind addr takes one --own-addr", file=sys.stderr)
+            return 2
+        return g.register(a.kind, a.name, a.pid, a.serial, a.adb_port, a.own_addr[0] if a.own_addr else None)
     if a.cmd == "beat":
+        if g.fired():                              # B413: a late runner stops by itself
+            print("the guard has fired: the proof is ended by the guard; stop", file=sys.stderr)
+            return FIRED_EXIT
         g.beat()
         pid = g.state().get("guard_pid")
         if pid and g.fx.proc_start(pid) is None:
@@ -507,7 +549,9 @@ def main(argv: list[str] | None = None) -> int:
             return 3
         return 0
     if a.cmd == "wait":
-        g.wait(a.seconds)
+        if not g.wait(a.seconds):
+            print("the guard has fired: the proof is ended by the guard; stop", file=sys.stderr)
+            return FIRED_EXIT
         return 0
     if a.cmd == "end":
         g.end()

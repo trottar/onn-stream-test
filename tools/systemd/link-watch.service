@@ -1,0 +1,21 @@
+# B412 (queue DH): the hub watches its own link. A USER unit (`systemd --user`, no root). NOT installed by any session;
+# the user installs it by one paste (docs/memory/evidence/B407_TRIP_FIXES_2026-12-08.md, B412). One ping a second to the
+# router (the default route's gateway, read at run time) and the overlay's relay state every 10 s; rows only, to
+# logs/link_watch.jsonl (one file a day, 14 days kept); never an address. Its cost is written in the record.
+[Unit]
+Description=PrivyHub link watch (B412): one ping a second to the router, the overlay's relay every 10 s; rows only
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Projects/onn-stream-test
+ExecStart=/usr/bin/python3 -B %h/Projects/onn-stream-test/tools/link_watch.py
+Restart=on-failure
+RestartSec=10
+Nice=10
+IOSchedulingClass=idle
+MemoryMax=64M
+TimeoutStopSec=5s
+
+[Install]
+WantedBy=default.target

@@ -1,10 +1,16 @@
 from __future__ import annotations
 
 import json
+import os
 
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+# B411 (queue DH): an index line per saved report, only with PRIVYHUB_ROWS_MORE=1. Absent = today: nothing imported.
+_rows_more = None
+if (os.environ.get("PRIVYHUB_ROWS_MORE") or "").strip() == "1":
+    import rows_more as _rows_more
 
 
 # C3-L3A-R2B: was 32_000, which refused a 24-transition session's report
@@ -147,6 +153,9 @@ def write_decoder_session_log(
     )
 
     temporary.replace(path)
+
+    if _rows_more is not None:   # B411 (PRIVYHUB_ROWS_MORE=1 only; absent: nothing)
+        _rows_more.index_session_report(project_root, document, filename)
 
     relative = path.relative_to(
         project_root

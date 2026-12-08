@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import sys
 import tempfile
 import unittest
@@ -146,9 +147,19 @@ class TheHeartbeatsHash(unittest.TestCase):
         self.assertIn("BuildIdentity.hashApkInBackground(this)", nsa)
 
     def test_the_pin_version_names_the_pins_build(self):
+        # B415 (queue DH): this had pinned the folder name `one_build_<version>`, true while the pin was ONN_OVERLAY_IN_APP's
+        # build (kept at one_build_6b7a1d66/). CAST_SITTING_2 (80ce2ad9) moved the pin to its own build, kept at
+        # cast_sitting_<version>/, so the old text read the wrong thing. What is meant: the newest entry above the pin
+        # names the pin's own build and the folder it is kept in, whatever that folder's prefix.
         src = (ROOT / "tools" / "e1_suite.py").read_text()
         i = src.index("EXPECT_APK = ")
-        self.assertIn("one_build_" + e1.EXPECT_APK_VERSION, src[:i])     # the comment above the pin names the build
+        entries = list(re.finditer(r"^# [A-Z][A-Z0-9_+-]* \(", src[:i], re.M))
+        newest = src[entries[-1].start():i]                                # the last entry above the pin
+        v = e1.EXPECT_APK_VERSION
+        self.assertIn("build " + v + " /", newest)
+        kept = re.search(r"kept at PrivyHub/app/build/([a-z0-9_]+)/", newest.replace("\n# ", " "))
+        self.assertIsNotNone(kept)
+        self.assertTrue(kept.group(1).endswith("_" + v), kept.group(1))   # the first folder named is the pin's own
 
 
 if __name__ == "__main__":

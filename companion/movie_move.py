@@ -13,8 +13,10 @@ and its game owner, read only). **Absent = today byte for byte**: nothing import
   start at). The first device of a move stops at once with "Moved to <name>" (the answer says so) and its menu shows the
   bar. **Switch here** (`movie-switch`, from this device's menu "Playing on <name>"): this device starts at once at the
   holder's position (extrapolated from its last beat), and the holder is told "Moved to <name>" at its next beat.
-- **The place:** [start_position]: the position at the press (a move) or the last beat's moved on by the time since it
-  (a switch), less [LEAD_MS], so the second device starts within 1 s of it, a little before rather than after.
+- **The place:** [start_position]: the position at the press (a move or a Play on) or the last beat's moved on by the
+  time since it (a switch), less [LEAD_MS]. B409 (queue DH): the second device begins one second before the place the
+  first device last showed, never after it (in the movie's first second: from the start). The lead is taken here and
+  only here (the app opens the place it is handed as it is): where the place is read and applied, see [start_position].
 - **The second device's start** (`movie-started` with its first picture, or failed): the move is done and it holds the
   movie. Not picked up in [PICKUP_S], not started in [START_S], or failed: the first device is told at once
   (`move_failed`, "RESUME" at its position: nothing lost, no 45-s wait).
@@ -34,6 +36,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
+from urllib.parse import unquote
 
 import cast as _cast
 
@@ -43,7 +46,7 @@ BEAT_S = 2.0            # the playing device's light call; the "moved" notice of
 PLAY_FRESH_S = 8.0      # a play with no beat this long is gone (four beats missed)
 PICKUP_S = 2.5          # the target's menu polls once a second: not picked up in this long, the move is given back
 START_S = 6.0           # its first picture inside this from the press (twice the 3.0-s budget), else given back
-LEAD_MS = 500           # the second device starts this much before the first's place
+LEAD_MS = 1000          # B409: the second device starts this much before the first's place (was 500: 451 ms after)
 NOTICE_S = 30.0
 ACTIONS = frozenset({"movie-beat", "movie-targets", "movie-move", "movie-switch", "movie-started"})
 
@@ -89,13 +92,44 @@ def movie_hash(movie: str) -> str:
     return m if len(m) == 12 and all(c in "0123456789abcdef" for c in m) else "unknown"
 
 
+def start_row_line(line: str, hash_of: Callable[[str], str] | None) -> str:
+    """B414 (queue DH): the ordinary `POST /sources/<id>/start` access row names the action and the movie's 12-hex hash
+    only (the hash B400's range rows carry), never the source id (it carries the file's name). Anything that is not a
+    movie file's start (the hash unknown, another path): the line as it came."""
+    if not isinstance(line, str) or hash_of is None:
+        return line
+    parts = line.split(" ")
+    if len(parts) < 2:
+        return line
+    path = parts[1].split("?", 1)[0]
+    if not (path.startswith("/sources/") and path.endswith("/start")):
+        return line
+    sid = unquote(path[len("/sources/"):-len("/start")].strip("/"))
+    if not sid:
+        return line
+    try:
+        h = movie_hash(hash_of(sid))
+    except Exception:
+        h = "unknown"
+    if h == "unknown":
+        return line
+    return " ".join([parts[0], f"/sources/{h}/start", *parts[2:]])
+
+
 def enabled(environ: Mapping[str, str]) -> bool:
     return (environ.get(FLAG_ENV) or "").strip() == "1"
 
 
 def start_position(pos_ms: int, beat_age_s: float, playing: bool, lead_ms: int = LEAD_MS) -> int:
     """Where the second device starts: the first's place (moved on by the time since its last beat while it plays),
-    less the lead; never below 0."""
+    less the lead; never below 0 (a place in the movie's first second starts it from the start).
+
+    B409, the one place the lead is taken. The place is READ: for Move to and Play on, the app's `pos` in the move call
+    (its player's position at the press; Play on from a movie's page sends 0); for Switch here, the holder's last beat
+    (its player's position then) moved on by the beat's age while it plays. It is APPLIED by the second device, which
+    opens the movie at the `pos_ms` it is handed (the pickup, or the Switch here answer) with no lead of its own. The
+    first device goes on playing until it is told (a move: the answer, about 30 ms; a switch: its next beat, at most
+    [BEAT_S]), so the start is at least [LEAD_MS] before the last place it showed."""
     moved_on = int(beat_age_s * 1000) if playing and beat_age_s > 0 else 0
     return max(0, int(pos_ms) + moved_on - int(lead_ms))
 
@@ -393,7 +427,7 @@ class MovieMoves:
             pos_ms = 0
         req = _Req(secrets.token_hex(6), kind, cid, caller.name, self._cls(cid), target, name, self._cls(target),
                    src[:200], self._hash(movie, src),
-                   start_position(pos_ms, 0.0, False) if kind == "move" else pos_ms, t0)
+                   start_position(pos_ms, 0.0, False), t0)          # B409: Move to and Play on alike
         self.reqs[req.id] = req
         if kind == "move":
             self.plays.pop(cid, None)         # the first device stops now ("Moved to <name>"); its place kept here

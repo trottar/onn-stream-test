@@ -1084,6 +1084,7 @@ class MainActivity : AppCompatActivity() {
                 if (castUpAtMs == 0L) castUpAtMs = android.os.SystemClock.uptimeMillis()   // B343: for the first poll's line
                 refreshCurrentGameLibraryView()
             }
+            if (choice.path != "none") menuRedrawOnHubAnswered("connection_up")   // B408
             if (choice.path != "none") castApply(castMenu.onConnectionUp())   // B340: the connection is up
         }
     }
@@ -7575,7 +7576,15 @@ class MainActivity : AppCompatActivity() {
                                     "Launch on Companion"
                                 ) { _, _ ->
 
-                                    if (recoveryHere) {
+                                    // B407: an automatic save waiting: Resume (the offer) beside Start Fresh
+                                    if (
+                                        com.safeiot.privyhub.streaming.OfferFresh.onLaunch(offerFreshOn, recoveryHere) ==
+                                        com.safeiot.privyhub.streaming.OfferFresh.Launch.CHOOSE
+                                    ) {
+
+                                        offerFreshChooser(node.id, title, json.optString("recovery_saved_at", ""))
+
+                                    } else if (recoveryHere) {
 
                                         recoveryPromptVisible =
                                             true
@@ -13472,6 +13481,9 @@ class MainActivity : AppCompatActivity() {
                     openNativeGameStream()
                 }
 
+                // B407: the game Resume brings back, for a failed resume's Start Fresh (nothing kept with the property 0)
+                if (which == 0 && offerFreshOn) { offerFreshGameId = gameId; offerFreshTitle = title }
+
                 when (which) {
                     0 -> requestRecoveryAction(
                         action = "recovery-resume",
@@ -13760,6 +13772,8 @@ class MainActivity : AppCompatActivity() {
                         statusText.text =
                             "Connected: ${shownHost(host)}"
                     }
+
+                    menuRedrawOnHubAnswered("status")   // B408: an empty top catalog read again
 
                     if (active) {
 
@@ -14750,7 +14764,8 @@ private fun requestGameStateAction(
     }
 
 
-    private fun stopGameOnCompanion() {
+    // B407: [onEnded] runs once the hub answered the end (null = today's end, nothing after)
+    private fun stopGameOnCompanion(onEnded: (() -> Unit)? = null) {
 
         val host =
             getCompanionHost()
@@ -14802,6 +14817,8 @@ private fun requestGameStateAction(
                         } else {
                             "Game ended with forced shutdown"
                         }
+
+                    onEnded?.invoke()   // B407: Start Fresh after a failed resume
 
                     if (!graceful) {
 
@@ -17213,6 +17230,8 @@ private fun requestGameStateAction(
 
         // B319 (queue CQ): the stream screen's "Could not bring the game back" stays until dismissed
         com.safeiot.privyhub.streaming.ResumeWatch.takeNotice()?.let { text ->
+            // B407: Try again (RESUME's start) / Start Fresh (asked once) / Not now (the game stays; its card rejoins)
+            if (offerFreshOn) { offerFreshNotice(text); return@let }
             AlertDialog.Builder(this)
                 .setTitle("PrivyHub")
                 .setMessage(text)
@@ -17221,6 +17240,7 @@ private fun requestGameStateAction(
                 // B323: a clean start (the stream screen waits for the old stream's end) watched to a picture or the code
                 .setPositiveButton("RESUME") { _, _ -> if (gameSessionActive) openNativeGameStream(afterCode = true) }
                 .setNegativeButton("OK", null)
+                .setOnDismissListener { menuRedrawAfterNotice() }   // B408 (nothing when menu_redraw=0)
                 .show()
         }
 
@@ -17231,6 +17251,100 @@ private fun requestGameStateAction(
             },
             350L
         )
+    }
+
+
+    // ---- B407 / B408 (queue DH): the automatic save's offer never strands (debug.privyhub.offer_fresh=0: as before);
+    // the menu is read and drawn again by itself (debug.privyhub.menu_redraw=0: as before). Rules in OfferFresh.kt.
+
+    private val offerFreshOn: Boolean by lazy { com.safeiot.privyhub.streaming.OfferFresh.fromSystem() }
+    private val menuRedrawOn: Boolean by lazy { com.safeiot.privyhub.streaming.MenuRedraw.fromSystem() }
+    private var menuCatalogReadAtMs = -1_000_000L   // B408: the last catalog read again by the rule
+    @Volatile private var offerFreshGameId: String? = null   // B407: the game the offer's Resume brought back
+    @Volatile private var offerFreshTitle: String? = null
+
+    private fun menuAtTop(): Boolean = navigationStack.isEmpty() && !isInTv()
+
+    private fun menuRedrawApply(action: com.safeiot.privyhub.streaming.MenuRedraw.Action, why: String) {
+        when (action) {
+            com.safeiot.privyhub.streaming.MenuRedraw.Action.NONE -> {}
+            com.safeiot.privyhub.streaming.MenuRedraw.Action.LOAD_CATALOG -> {
+                Log.i(TAG, "menu redraw: catalog read again why=$why")
+                menuCatalogReadAtMs = android.os.SystemClock.uptimeMillis()
+                loadCatalog()
+            }
+            com.safeiot.privyhub.streaming.MenuRedraw.Action.REDRAW -> renderCurrentPage()
+        }
+    }
+
+    /** B408: the hub answered (a status read, or the own connection up): an empty top catalog is read again. */
+    private fun menuRedrawOnHubAnswered(why: String) =
+        menuRedrawApply(com.safeiot.privyhub.streaming.MenuRedraw.onHubAnswered(menuRedrawOn, rootNodes.isEmpty(),
+            menuAtTop(), android.os.SystemClock.uptimeMillis() - menuCatalogReadAtMs), why)
+
+    /** B408: a notice over the menu closed: the menu drawn again (an empty top catalog read again). */
+    private fun menuRedrawAfterNotice() =
+        menuRedrawApply(com.safeiot.privyhub.streaming.MenuRedraw.afterNotice(menuRedrawOn, rootNodes.isEmpty(),
+            menuAtTop(), android.os.SystemClock.uptimeMillis() - menuCatalogReadAtMs), "notice")
+
+    /** B407: the failed resume's words: Try again / Start Fresh / Not now. */
+    private fun offerFreshNotice(text: String) {
+        val b = com.safeiot.privyhub.streaming.OfferFresh.noticeButtons(true)
+        AlertDialog.Builder(this)
+            .setTitle("PrivyHub")
+            .setMessage(text)
+            .setCancelable(false)
+            // Try again: RESUME's clean start, watched to a picture or the code (B323)
+            .setPositiveButton(b[0]) { _, _ ->
+                if (gameSessionActive) openNativeGameStream(afterCode = true) else refreshGameSessionBanner()
+            }
+            .setNeutralButton(b[1]) { _, _ -> offerFreshAskAfterCode() }
+            // Not now: the game stays on the hub, paused; a tap on its card is Try again's start
+            .setNegativeButton(b[2], null)
+            .setOnDismissListener { menuRedrawAfterNotice() }
+            .show()
+    }
+
+    /** B407: Start Fresh after a failed resume, asked once: the hub's game ends without saving, then a plain launch. */
+    private fun offerFreshAskAfterCode() {
+        val fresh = com.safeiot.privyhub.streaming.OfferFresh.freshLaunch(afterCode = true)
+        val id = offerFreshGameId ?: castLiveGameId.ifBlank { null }
+        val title = offerFreshTitle ?: gameSessionTitle ?: "Game"
+        AlertDialog.Builder(this)
+            .setTitle("PrivyHub")
+            .setMessage(com.safeiot.privyhub.streaming.OfferFresh.FRESH_AFTER_CODE_ASK_WORDS)
+            .setPositiveButton(com.safeiot.privyhub.streaming.OfferFresh.START_FRESH) { _, _ ->
+                val launch = { if (id != null) launchGameOnCompanion(id, title, loadSaveAfterLaunch = fresh.loadSaveAfterLaunch) }
+                if (fresh.endLiveFirst && gameSessionActive) stopGameOnCompanion(onEnded = launch) else launch()
+            }
+            .setNegativeButton(com.safeiot.privyhub.streaming.OfferFresh.CANCEL, null)
+            .setOnDismissListener { menuRedrawAfterNotice() }
+            .show()
+    }
+
+    /** B407: a game with an automatic save waiting: Resume (the offer, unchanged) beside Start Fresh. */
+    private fun offerFreshChooser(gameId: String, title: String, savedAt: String) {
+        val b = com.safeiot.privyhub.streaming.OfferFresh.CHOOSE_BUTTONS
+        AlertDialog.Builder(this)
+            .setTitle("Start $title")
+            .setMessage(com.safeiot.privyhub.streaming.OfferFresh.CHOOSE_WORDS)
+            .setPositiveButton(b[0]) { _, _ ->
+                recoveryPromptVisible = true
+                showRecoveryPrompt(gameId = gameId, savedAt = savedAt, title = title)
+            }
+            .setNegativeButton(b[1]) { _, _ ->
+                val fresh = com.safeiot.privyhub.streaming.OfferFresh.freshLaunch(afterCode = false)
+                AlertDialog.Builder(this)
+                    .setTitle("Start $title")
+                    .setMessage(com.safeiot.privyhub.streaming.OfferFresh.FRESH_ASK_WORDS)
+                    .setPositiveButton(com.safeiot.privyhub.streaming.OfferFresh.START_FRESH) { _, _ ->
+                        launchGameOnCompanion(gameId = gameId, title = title, loadSaveAfterLaunch = fresh.loadSaveAfterLaunch)
+                    }
+                    .setNegativeButton(com.safeiot.privyhub.streaming.OfferFresh.CANCEL, null)
+                    .show()
+            }
+            .setNeutralButton(b[2], null)
+            .show()
     }
 
 
@@ -17946,7 +18060,9 @@ private fun requestGameStateAction(
 
     private fun castSay(text: String) {
         statusText.text = text
-        AlertDialog.Builder(this).setTitle("PrivyHub").setMessage(text).setPositiveButton("OK", null).show()
+        AlertDialog.Builder(this).setTitle("PrivyHub").setMessage(text).setPositiveButton("OK", null)
+            .setOnDismissListener { menuRedrawAfterNotice() }   // B408: the menu drawn again (nothing with menu_redraw=0)
+            .show()
     }
 
     /** The question when another device is playing: take it over, or leave it (nothing ends without the answer). */
@@ -18004,7 +18120,15 @@ private fun requestGameStateAction(
                 castSay(Cast.movingAwayWords(castMovingAwayTo))
             }
             Cast.Tap.SWITCH_HERE -> castSwitchHere()
-            Cast.Tap.OPEN -> openNativeGameStream()
+            Cast.Tap.OPEN ->
+                // B407: after a failed resume (the code, the game still on the hub) the tap is Try again's start
+                if (com.safeiot.privyhub.streaming.OfferFresh.tapIsTryAgain(offerFreshOn,
+                        com.safeiot.privyhub.streaming.ResumeWatch.codesInARow, gameSessionActive)) {
+                    Log.i(TAG, "card tap after the code: Try again's start")
+                    openNativeGameStream(afterCode = true)
+                } else {
+                    openNativeGameStream()
+                }
         }
     }
 

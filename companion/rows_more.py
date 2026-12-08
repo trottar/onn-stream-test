@@ -19,6 +19,7 @@ Never an address, node name, device id or title in a row: the peer map is held i
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import threading
 import time
@@ -201,3 +202,66 @@ def install_broker_rows(broker: Any, log: Callable[..., None], stream_running: C
 
     broker._close = _close
     broker._rows_more_close = True
+
+
+# ---- (e) B411 (queue DH): an index of the devices' session reports -------------------------------------------------
+# One line per saved report in logs/games/decoder_sessions_index.jsonl: the time, the report's file name, the device's
+# class, its connection fields, the session's length, its lost packets and its stalls. Nothing else: no id, name, title
+# or address. A value the device sent that is not a short lower-case word becomes "other" (an address never passes).
+# tools/sessions_index.py builds the same lines from the reports already on disk (it calls session_index_line).
+
+INDEX_NAME = "decoder_sessions_index.jsonl"
+INDEX_KEYS = ("t", "file", "device_class", "path", "path_why", "overlay_decided_by", "overlay_conn",
+              "length_s", "lost_packets", "stalls")
+_WORD_FIELDS = ("device_class", "path", "path_why", "overlay_decided_by", "overlay_conn")
+_WORD = re.compile(r"^[a-z0-9][a-z0-9_\-]{0,39}$")
+_REPORT_FILE = re.compile(r"^native_decoder_\d{8}_\d{6}_\d{3}\.json$")
+_UTC = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z$")
+_INDEX_LOCK = threading.Lock()
+
+
+def index_path(project_root: Path) -> Path:
+    return Path(project_root) / "logs" / "games" / INDEX_NAME
+
+
+def _word(v: Any) -> str | None:
+    if v is None:
+        return None
+    return v if isinstance(v, str) and _WORD.match(v) else "other"
+
+
+def _count(v: Any) -> int | None:
+    return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else None
+
+
+def session_index_line(document: Any, filename: str) -> dict[str, Any]:
+    """The one index line for a saved report document ({received_at_utc, report, host}); only INDEX_KEYS."""
+    doc = document if isinstance(document, dict) else {}
+    rep = doc.get("report") if isinstance(doc.get("report"), dict) else {}
+    t = doc.get("received_at_utc")
+    dur = rep.get("duration_ms")
+    video = rep.get("video") if isinstance(rep.get("video"), dict) else {}
+    line: dict[str, Any] = {
+        "t": t if isinstance(t, str) and _UTC.match(t) else None,
+        "file": filename if isinstance(filename, str) and _REPORT_FILE.match(filename) else None,
+    }
+    for k in _WORD_FIELDS:
+        line[k] = _word(rep.get(k))
+    line["length_s"] = (round(dur / 1000.0, 1) if isinstance(dur, (int, float)) and not isinstance(dur, bool)
+                        and dur >= 0 else None)
+    line["lost_packets"] = _count(video.get("lost_packets"))
+    line["stalls"] = _count(rep.get("stall_signal_stalls_sent"))
+    return {k: line[k] for k in INDEX_KEYS}
+
+
+def index_session_report(project_root: Path, document: Any, filename: str) -> None:
+    """Appends the report's index line (the hub, at each report saved). Never raises: the report is already saved."""
+    try:
+        text = json.dumps(session_index_line(document, filename), separators=(",", ":")) + "\n"
+        p = index_path(project_root)
+        with _INDEX_LOCK:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            with open(p, "a", encoding="utf-8") as f:
+                f.write(text)
+    except Exception:
+        pass

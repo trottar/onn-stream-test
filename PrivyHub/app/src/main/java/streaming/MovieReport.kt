@@ -37,6 +37,24 @@ object MovieReport {
 
     fun on(value: String?): Boolean = value?.trim() != "0"
 
+    /** B410 (queue DH): the hub's word on movie reports from a read of its status: null when the read failed (no
+     *  answer in its time: the proof's two RESUMEs started while the hub's status took 5 s, so their whole movies were
+     *  taken as "off" and never reported). A failed read is asked again ([askHubAgain]), never "off" for the movie. */
+    fun hubOnAfterRead(statusJson: JSONObject?): Boolean? =
+        hubWord(statusJson != null, statusJson != null && DeviceHealth.hubSays(statusJson, "movie_report"))
+
+    /** B410: the rule of [hubOnAfterRead]: a read that failed is not known (null); a read that answered, what it said. */
+    fun hubWord(readAnswered: Boolean, says: Boolean): Boolean? = if (readAnswered) says else null
+
+    /** B410: ask the hub again while its word is not known: at most once per [SEND_MS], and always for the [final]
+     *  record (a movie moved on after 25 s is reported too). */
+    fun askHubAgain(hubOn: Boolean?, nowMs: Long, lastAskMs: Long, final: Boolean = false): Boolean =
+        hubOn == null && (final || lastAskMs < 0L || nowMs - lastAskMs >= SEND_MS)
+
+    /** B414 (queue DH): a reopen behind before the first picture with no error yet is the start's own (the player
+     *  reading the file's index at its end and coming back), marked `own: start`; any other is trouble as before. */
+    fun reopenIsTheStarts(firstPictureMs: Long, errors: Int): Boolean = firstPictureMs < 0L && errors == 0
+
     /** The hub's range-row id for a media URL: 12 hex of sha256("privyhub-vod:" + the URL's decoded path), the query
      *  (the media token) dropped first — the same as `vod_log.opaque_id`. */
     fun movieHash(url: String): String {
@@ -136,7 +154,9 @@ object MovieReport {
         /** A read (one HTTP transfer) opened at byte [position], [length] -1 when open-ended. */
         @Synchronized fun readOpened(nowMs: Long, position: Long, length: Long) {
             if (readEnd >= 0L && position < readEnd) {
-                add(reads, linkedMapOf("at_ms" to nowMs, "kind" to "reopen_behind", "behind_bytes" to readEnd - position))
+                val row = linkedMapOf<String, Any>("at_ms" to nowMs, "kind" to "reopen_behind", "behind_bytes" to readEnd - position)
+                if (reopenIsTheStarts(firstPictureMs, errors.size)) row["own"] = "start"   // B414
+                add(reads, row)
             }
             openAt = nowMs; openPos = position; openLen = length; openBytes = 0L; lastByteAt = nowMs; gapNoted = false
             waitedSinceByte = waiting

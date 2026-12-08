@@ -50,6 +50,8 @@ object BuildIdentity {
         "debug.privyhub.not_owner_notice",   // B384: a not_owner in a move reads as the notice (0 = queue DD's words)
         "debug.privyhub.one_rebuild",   // B385: a decoder rebuild after its release, one an output or 300 ms (0 = queue DD's)
         "debug.privyhub.notice_close",   // B378: the close on a notice with no transition, its stop off the main thread (0 = as before)
+        "debug.privyhub.offer_fresh",   // B407: a failed resume ends in Try again / Start Fresh / Not now; Start Fresh beside Resume (0 = as before)
+        "debug.privyhub.menu_redraw",   // B408: the menu read and drawn again after the hub answers and after a notice (0 = as before)
         "debug.privyhub.opus_decode",
         "debug.privyhub.overlay_control_url",
         "debug.privyhub.overlay_hub",

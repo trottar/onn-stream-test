@@ -41,6 +41,7 @@ object MovieReportAndroid {
         val movie = MovieReport.movieHash(url)
         private val record = MovieReport.Record(System.currentTimeMillis(), connWord())
         @Volatile private var hubOn: Boolean? = null
+        @Volatile private var hubAskedAt = -1L      // B410: the last read of the hub's word (a failed one is asked again)
         @Volatile private var ended = false
         @Volatile private var positionMs = 0L
         private var fallbackCursor = ConnFallback.chooser.changesSince(Int.MAX_VALUE).second
@@ -106,9 +107,7 @@ object MovieReportAndroid {
 
         fun start() {
             DeviceHealthAndroid.noteScreen("movie")
-            bg.post {
-                hubOn = DeviceHealth.hubSays(DeviceHealthAndroid.getJsonOrNull("http://${host()}:8765/status", activity), "movie_report")
-            }
+            bg.post { askHub() }
             bg.postDelayed(tick, 1_000L)
         }
 
@@ -136,7 +135,15 @@ object MovieReportAndroid {
             bg.post { send(true) }
         }
 
+        /** The hub's word on movie reports (its own thread). B410: a read that failed leaves it unknown (null), asked
+         *  again at the next send, so a movie started while the hub was slow to answer is reported like any other. */
+        private fun askHub() {
+            hubAskedAt = System.currentTimeMillis()
+            hubOn = MovieReport.hubOnAfterRead(DeviceHealthAndroid.getJsonOrNull("http://${host()}:8765/status", activity))
+        }
+
         private fun send(final: Boolean) {
+            if (MovieReport.askHubAgain(hubOn, System.currentTimeMillis(), hubAskedAt, final)) askHub()   // B410
             if (hubOn != true) return
             val (changes, cursor) = ConnFallback.chooser.changesSince(fallbackCursor)
             fallbackCursor = cursor

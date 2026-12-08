@@ -1844,6 +1844,16 @@ if os.environ.get("PRIVYHUB_OVERLAY_PROVIDER", "").strip():
 
     OVERLAY_STATUS = _overlay_reporter_from_environ(os.environ)
 
+# B410 (queue DH): PRIVYHUB_START_LOCAL=1 only. A source's start never waits on the overlay's read (its network check
+# asks the outside); the read goes after the start. Absent = today: nothing imported or wrapped.
+START_LOCAL = None
+if (os.environ.get("PRIVYHUB_START_LOCAL") or "").strip() == "1":
+    import start_local as _start_local
+
+    START_LOCAL = _start_local.StartLocal()
+    if OVERLAY_STATUS is not None:
+        START_LOCAL.wrap(OVERLAY_STATUS)
+
 # G3-S1: session identity, only with PRIVYHUB_SESSION_IDENTITY set. Absent =
 # today: nothing imported or constructed; no store read, no audit, no header.
 SESSION_IDENTITY = None
@@ -2024,6 +2034,16 @@ class PrivyHubRequestHandler(
             )
         ):
             return
+
+        # B414 (queue DH): while the games plugin runs PRIVYHUB_MOVIE_MOVE, a movie file's start row names the action
+        # and the movie's 12-hex hash only (never its source id, which carries the file's name). Absent: as today.
+        if (
+            args
+            and access_log_path(self).startswith("/sources/")
+            and getattr((globals().get("PLUGINS") or {}).get("games"), "_movie_moves", None) is not None
+            and (_mm_rows := sys.modules.get("movie_move")) is not None
+        ):
+            args = (_mm_rows.start_row_line(args[0], globals().get("movie_hash_of_source")), *args[1:])
 
         print(
             f"{self.client_address[0]} - "
@@ -2744,11 +2764,15 @@ class PrivyHubRequestHandler(
                         "Missing source id"
                     )
 
-                result = (
-                    CONTROLLER.start_source(
-                        source_id
+                # B410: under PRIVYHUB_START_LOCAL the start is marked a start (the overlay read after it)
+                if (_start_here := globals().get("START_LOCAL")) is not None:
+                    result = _start_here.run(CONTROLLER.start_source, source_id)
+                else:
+                    result = (
+                        CONTROLLER.start_source(
+                            source_id
+                        )
                     )
-                )
 
                 self._send_json(
                     200,
@@ -2779,7 +2803,11 @@ class PrivyHubRequestHandler(
                 {
                     "ok": False,
                     "error": str(exc),
-                    "status": CONTROLLER.status(),
+                    "status": (
+                        CONTROLLER.status()
+                        if (_start_here := globals().get("START_LOCAL")) is None
+                        else _start_here.run(CONTROLLER.status)   # B410: a failed start's status, as its start's
+                    ),
                 },
             )
 

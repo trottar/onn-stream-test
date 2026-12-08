@@ -330,7 +330,7 @@ class MovieMove(unittest.TestCase):
         r.clock.t += 1.5                                      # 1.5 s since the holder's last beat
         out = r.post(TV, "movie-switch")
         self.assertTrue(out["ok"])
-        self.assertEqual(out["pos_ms"], 1_000_000 + 1_500 - 500)  # its place now, a little before
+        self.assertEqual(out["pos_ms"], 1_000_000 + 1_500 - 1_000)  # its place now, a second before (B409)
         note = beat(r, PHONE, 1_001_900)["notice"]
         self.assertEqual((note["kind"], note["text"]), ("moved", "Moved to Living room"))
         r.post(TV, "movie-started", request=out["movie_move"])
@@ -343,7 +343,7 @@ class MovieMove(unittest.TestCase):
         r.clock.t += movie_move.PICKUP_S + 0.1
         note = mpoll(r, PHONE)["movie_notice"]
         self.assertEqual((note["kind"], note["resume"], note["pos_ms"], note["src"]),
-                         ("move_failed", True, 4500, "src-1"))
+                         ("move_failed", True, 4000, "src-1"))   # B409: a second before
         self.assertEqual(note["text"], "Living room didn't start it. RESUME plays it here from where it was.")
         # picked, no picture in its bound
         r = mrig()
@@ -424,9 +424,9 @@ class MovieMove(unittest.TestCase):
         self.assertNotIn("movies", mpoll(r, TV))
 
     def test_the_place_rule(self):
-        self.assertEqual(movie_move.start_position(60_000, 0.0, False), 59_500)
-        self.assertEqual(movie_move.start_position(60_000, 2.0, True), 61_500)
-        self.assertEqual(movie_move.start_position(60_000, 2.0, False), 59_500)   # paused: not moved on
+        self.assertEqual(movie_move.start_position(60_000, 0.0, False), 59_000)   # B409: a second before
+        self.assertEqual(movie_move.start_position(60_000, 2.0, True), 61_000)
+        self.assertEqual(movie_move.start_position(60_000, 2.0, False), 59_000)   # paused: not moved on
         self.assertEqual(movie_move.start_position(200, 0.0, True), 0)
 
 
