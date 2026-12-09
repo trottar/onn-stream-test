@@ -27,10 +27,12 @@ object PlayingLines {
     const val KIND_MOVIE = "movie"
 
     /** One thing playing on another device. [holder] the hub's id for the device holding it (a movie's; a game: ""). */
-    data class Line(val kind: String, val name: String, val holder: String, val switchHere: Boolean) {
-        val text: String get() = words(name, switchHere)
+    data class Line(val kind: String, val name: String, val holder: String, val switchHere: Boolean,
+                    /** B448 (queue DR): the game's or the movie's own name, "" = not known (the words as before). */
+                    val thing: String = "") {
+        val text: String get() = if (thing.isBlank()) words(name, switchHere) else RowName.words(thing, name, switchHere)
         /** What makes two draws the same (a redraw with nothing changed keeps the TV's focus where it is). */
-        val key: String get() = "$kind|$holder|$name|$switchHere"
+        val key: String get() = if (thing.isBlank()) "$kind|$holder|$name|$switchHere" else "$kind|$holder|$name|$switchHere|$thing"
     }
 
     /** The game's words and the movie's, the same: "Playing on <name> · SWITCH HERE" (no Switch here: the first part). */
@@ -46,11 +48,13 @@ object PlayingLines {
      * draws the game's "Playing on" today); a movie's line for each other device's movie the hub's poll names.
      */
     fun lines(offered: Boolean, gameElsewhere: Boolean, gameOwnerName: String?, gameSwitch: Boolean,
-              movies: List<MovieMove.Playing>): List<Line> {
+              movies: List<MovieMove.Playing>, gameThing: String = "",
+              movieThing: (MovieMove.Playing) -> String = { "" }): List<Line> {
         if (!offered) return emptyList()
         val out = mutableListOf<Line>()
-        if (gameElsewhere) out.add(Line(KIND_GAME, gameOwnerName.orEmpty().ifBlank { "another device" }, "", gameSwitch))
-        movies.forEach { m -> out.add(Line(KIND_MOVIE, m.name, m.holder, m.switchHere)) }
+        if (gameElsewhere) out.add(Line(KIND_GAME, gameOwnerName.orEmpty().ifBlank { "another device" }, "", gameSwitch,
+            gameThing))
+        movies.forEach { m -> out.add(Line(KIND_MOVIE, m.name, m.holder, m.switchHere, movieThing(m))) }
         return out
     }
 

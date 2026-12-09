@@ -38,6 +38,7 @@ object BuildIdentity {
         "debug.privyhub.join_first_picture",   // B433: a join says ready at its first picture, the clean ticks after it (0 = the join's gate)
         "debug.privyhub.join_gate",   // B357: a join's ready gate at three clean ticks (0 = six, as a fresh start)
         "debug.privyhub.link_notice",
+        "debug.privyhub.row_name",   // B448 (queue DR): the row of another device's game or movie and its menu's title name the thing itself (0 = queue DQ's words)
         "debug.privyhub.look",   // B439-B447 (queue DQ): the look -- dark always, the palette, Inter, the wordmark, the TV's highlight, the rows, boxes, lists and between-screens restyled (0 = drawn as before; the icon and banner are the build's)
         "debug.privyhub.link_report",
         "debug.privyhub.loss_guard",

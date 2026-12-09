@@ -17560,9 +17560,11 @@ private fun requestGameStateAction(
 
     private fun playingLinesRedraw() {
         val pl = com.safeiot.privyhub.streaming.PlayingLines
+        val movieNames = rowNameMovies()   // B448 (queue DR): each row names its thing when the app knows it (0: none)
         val lines = pl.lines(movieMoveOffered,
             pl.gameElsewhere(castSwitch, gameSessionActive, castOwnedHere, castMovingAwayTo),
-            castOwnerName, castSwitch, playingLinesMovies)
+            castOwnerName, castSwitch, playingLinesMovies, rowNameGame,
+            { m -> com.safeiot.privyhub.streaming.RowName.movieName(rowNameOn, movieNames, m.movie) })
         val shown = pl.rowsShown(lines, isFullscreen)
         val isTv = castDeviceClass == com.safeiot.privyhub.streaming.BuildIdentity.TV
         // B429 (queue DM): the card follows "playing here" at every redraw (a move away: gone within this poll)
@@ -17653,7 +17655,18 @@ private fun requestGameStateAction(
     }
 
     /** B430: a row's words and whether it takes a press, set in place. */
-    private fun playingLinesRowWords(row: TextView, line: com.safeiot.privyhub.streaming.PlayingLines.Line) {
+    private fun playingLinesRowWords(row: TextView, named: com.safeiot.privyhub.streaming.PlayingLines.Line) {
+        // B448 (queue DR): the name known, the row names it (one line, only the name shortened); else today's words
+        val words = if (named.thing.isBlank()) null else com.safeiot.privyhub.streaming.LookAndroid.rowTextNamed(row,
+            named, lookRowWidthPx(), com.safeiot.privyhub.streaming.LookAndroid.on)
+        val line = if (words == null && named.thing.isNotBlank()) named.copy(thing = "") else named
+        if (words != null) {
+            row.text = words
+            row.contentDescription = com.safeiot.privyhub.streaming.RowName.spoken(named)
+            playingLinesRowPress(row, line)
+            return
+        }
+        if (row.contentDescription != null) row.contentDescription = null   // a name gone: what is heard goes with it
         row.text = line.text
         // B444 (queue DQ): the row says what it is -- GAME or MOVIE before its words, the name semibold, the action's
         // words in cyan (under the name only if one line cannot hold it); the words themselves as before (0: as before)
@@ -17661,11 +17674,63 @@ private fun requestGameStateAction(
             row.text = com.safeiot.privyhub.streaming.LookAndroid.rowText(row, line.kind, line.text, line.name,
                 lookRowWidthPx())
         }
+        playingLinesRowPress(row, line)
+    }
+
+    private fun playingLinesRowPress(row: TextView, line: com.safeiot.privyhub.streaming.PlayingLines.Line) {
         // B429: every row opens its menu (offered); else the Switch here rows only, as before
         val pressable = com.safeiot.privyhub.streaming.RowMenu.rowPressable(movieMoveOffered, line)
         row.isFocusable = pressable
         row.isClickable = pressable
     }
+
+    // ---- B448 (queue DR, debug.privyhub.row_name, on unless 0): the row names the game or the movie -------------------
+    private val rowNameOn: Boolean by lazy { com.safeiot.privyhub.streaming.RowName.fromSystem() }
+    @Volatile private var rowNameGame: String = ""
+    private var rowNameIndexOf: List<SourceNode>? = null
+    private var rowNameIndex: Map<String, String> = emptyMap()
+
+    /** The catalog's movies by the hub's hash of them, made again only when the catalog is a new one (0: none). */
+    private fun rowNameMovies(): Map<String, String> {
+        if (!rowNameOn) return emptyMap()
+        val nodes = rootNodes
+        if (nodes !== rowNameIndexOf) {
+            val movies = ArrayList<Pair<String, String>>()
+            fun walk(list: List<SourceNode>) {
+                for (n in list) {
+                    if (n.children.isNotEmpty()) walk(n.children)
+                    val pb = n.playback ?: continue
+                    if (pb.type == "vod") movies.add(pb.path to n.name)
+                }
+            }
+            walk(nodes)
+            rowNameIndex = com.safeiot.privyhub.streaming.RowName.movieIndex(movies)
+            rowNameIndexOf = nodes
+        }
+        return rowNameIndex
+    }
+
+    /** The row's menu's title with the name: the small line and the name under it (wraps to two lines at most). */
+    private fun rowNameTitleView(ctx: android.content.Context, lines: Pair<String, String>, look: Boolean): View =
+        android.widget.LinearLayout(ctx).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            if (!look) setPadding(dp(24), dp(20), dp(24), dp(4))
+            addView(TextView(ctx).apply {
+                text = lines.first
+                textSize = 12f
+                letterSpacing = 0.08f
+                if (look) setTextColor(com.safeiot.privyhub.streaming.Look.TEXT_SECONDARY) else alpha = 0.7f
+                setPadding(dp(4), 0, dp(4), dp(2))
+            })
+            addView(TextView(ctx).apply {
+                text = lines.second
+                textSize = if (look) 18f else 20f
+                maxLines = 2
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                if (look) setTextColor(com.safeiot.privyhub.streaming.Look.TEXT_MAIN)
+                setPadding(dp(4), 0, dp(4), if (look) dp(12) else 0)
+            })
+        }
 
     private fun playingLinesRowParams(): android.widget.LinearLayout.LayoutParams {
         val gap = (com.safeiot.privyhub.streaming.PlayingLines.ROW_GAP_DP * resources.displayMetrics.density).toInt()
@@ -17852,6 +17917,8 @@ private fun requestGameStateAction(
             orientation = android.widget.LinearLayout.VERTICAL
             setPadding(dp(20), dp(20), dp(20), dp(16))
         }
+        val named = com.safeiot.privyhub.streaming.RowName.titleLines(line)   // B448 (queue DR): null = as before
+        if (named != null) box.addView(rowNameTitleView(this, named, true)) else
         box.addView(TextView(this).apply {
             text = com.safeiot.privyhub.streaming.RowMenu.title(line)
             textSize = 18f
@@ -17931,8 +17998,10 @@ private fun requestGameStateAction(
         rowMenuClose()
         val items = com.safeiot.privyhub.streaming.RowMenu.items(line.kind, line.switchHere).filter { it != com.safeiot.privyhub.streaming.RowMenu.Item.CANCEL }
         if (com.safeiot.privyhub.streaming.LookAndroid.on) { lookRowMenuShow(line, items); return }   // B444 (queue DQ)
+        val named = com.safeiot.privyhub.streaming.RowName.titleLines(line)   // B448 (queue DR): null = as before
         val dialog = AlertDialog.Builder(this)
-            .setTitle(com.safeiot.privyhub.streaming.RowMenu.title(line))
+            .let { b -> if (named != null) b.setCustomTitle(rowNameTitleView(b.context, named, false))
+                else b.setTitle(com.safeiot.privyhub.streaming.RowMenu.title(line)) }
             .setItems(items.map { it.label }.toTypedArray()) { _, which -> rowMenuDo(line, items[which]) }
             .setNegativeButton(com.safeiot.privyhub.streaming.RowMenu.Item.CANCEL.label, null)
             .create()
@@ -18483,6 +18552,9 @@ private fun requestGameStateAction(
         val ownedHereRaw = if (c == null || c.isNull("owned_here")) null else c.optBoolean("owned_here")
         val ownerNameRaw = if (c == null || c.isNull("owner_name")) "" else c.optString("owner_name", "")
         castLiveGameId = json.optJSONObject("game")?.optString("id", "").orEmpty()
+        // B448 (queue DR): the game's own name for its row, from this same answer (0: "", the row's words as before)
+        rowNameGame = com.safeiot.privyhub.streaming.RowName.gameName(rowNameOn,
+            json.optJSONObject("game")?.let { g -> if (g.isNull("title")) null else g.optString("title") })
         // B351: the owner word as the bar shows it (a fresh "Moved to" holds it elsewhere until the hub says so too)
         val raw = Cast.ownerWord(json.optBoolean("active", false), json.optBoolean("paused", false), ownedHereRaw,
             ownerNameRaw, castLiveGameId)

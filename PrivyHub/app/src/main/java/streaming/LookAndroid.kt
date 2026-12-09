@@ -163,6 +163,48 @@ object LookAndroid {
         return sb
     }
 
+    /**
+     * B448 (queue DR): a row whose game or movie has its name ([PlayingLines.Line.thing] not blank). The look on:
+     * "GAME  <name> · on <device>" with SWITCH HERE at the right in cyan, the name semibold; the look `0`: the same
+     * words without the label in the old drawing. One line: only the name is shortened, at its end; when even
+     * [RowName.MIN_NAME_CHARS] letters of it cannot share the line, SWITCH HERE goes under. Null: no room for even one
+     * letter of the name (the caller draws today's words).
+     */
+    fun rowTextNamed(view: TextView, line: PlayingLines.Line, availablePx: Float, lookOn: Boolean): CharSequence? {
+        val paint = TextPaint(view.paint)
+        val semi = if (lookOn) typeface(view.context, Weight.SEMIBOLD) else null
+        val namePaint = TextPaint(paint).apply { semi?.let { typeface = it } }
+        val device = RowName.devicePart(line.name)
+        val action = if (line.switchHere) Look.ACTION_TAIL.removePrefix(" · ") else ""
+        val actionPx = if (action.isEmpty()) 0f else paint.measureText(" · ") + namePaint.measureText(action)
+        var labelSpan: LabelSpan? = null
+        val label = Look.label(line.kind)
+        val labelPx = if (lookOn) {
+            val d = view.resources.displayMetrics.density
+            LabelSpan(view.textSize * 0.62f, semi, 6f * d).also { labelSpan = it }
+                .getSize(paint, label, 0, label.length, null).toFloat() + paint.measureText("  ")
+        } else 0f
+        val fit = RowName.fit(line.thing, { namePaint.measureText(it) }, labelPx, paint.measureText(device), actionPx,
+            availablePx)
+        if (fit.name.isEmpty()) return null
+        val sb = SpannableStringBuilder()
+        labelSpan?.let { sb.append(label, it, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE); sb.append("  ") }
+        val nameAt = sb.length
+        sb.append(fit.name)
+        semi?.let { sb.setSpan(FaceSpan(it), nameAt, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
+        sb.append(device)
+        if (action.isNotEmpty()) {
+            sb.append(if (fit.actionUnder) "\n" else " · ")
+            val at = sb.length
+            sb.append(action)
+            if (lookOn) {
+                sb.setSpan(ForegroundColorSpan(Look.ACCENT), at, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                semi?.let { sb.setSpan(FaceSpan(it), at, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
+            }
+        }
+        return sb
+    }
+
     /** A tile's words: the first line (the name) semibold, any line under it in the secondary text colour. */
     fun tileText(ctx: Context, text: CharSequence): CharSequence {
         val s = text.toString()

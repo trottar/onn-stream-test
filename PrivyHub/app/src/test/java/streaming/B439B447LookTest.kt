@@ -270,7 +270,12 @@ class B439B447LookTest {
         val show = body(main, "rowMenuShow")
         assertTrue(show.contains("if (com.safeiot.privyhub.streaming.LookAndroid.on) { lookRowMenuShow(line, items); return }"))
         assertEquals(old("src/main/java/MainActivity.kt").let { body(it, "rowMenuShow") },
-            show.replace("        if (com.safeiot.privyhub.streaming.LookAndroid.on) { lookRowMenuShow(line, items); return }   // B444 (queue DQ)\n", ""))
+            show.replace("        if (com.safeiot.privyhub.streaming.LookAndroid.on) { lookRowMenuShow(line, items); return }   // B444 (queue DQ)\n", "")
+                // B448 (queue DR): the title with the thing's name, only when it is known (B448RowNameTest); taken out
+                .replace("        val named = com.safeiot.privyhub.streaming.RowName.titleLines(line)   // B448 (queue DR): null = as before\n", "")
+                .replace("            .let { b -> if (named != null) b.setCustomTitle(rowNameTitleView(b.context, named, false))\n" +
+                    "                else b.setTitle(com.safeiot.privyhub.streaming.RowMenu.title(line)) }\n",
+                    "            .setTitle(com.safeiot.privyhub.streaming.RowMenu.title(line))\n"))
         val box = body(main, "lookRowMenuShow")
         assertTrue(box.contains("for ((i, item) in items.withIndex())"))
         assertTrue(box.contains("dialog.dismiss()\n                    rowMenuDo(line, item)"))
