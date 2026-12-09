@@ -40,6 +40,9 @@ object LookAndroid {
     /** B449 (queue DS): the tiles line up (only with the look on; `debug.privyhub.tiles_even` 0 = queue DR's tiles). */
     val tilesEven: Boolean by lazy { TilesEven.active(on, TilesEven.fromSystem()) }
 
+    /** B451 (queue DT): no arrow on any tile (only with the even tiles; `debug.privyhub.tiles_plain` 0 = queue DS's arrow). */
+    val tilesPlain: Boolean by lazy { TilesPlain.active(tilesEven, TilesPlain.fromSystem()) }
+
     /** B450 (queue DS): the raised surfaces' gradient (only with the look on; `debug.privyhub.look_gradient` 0 = flat). */
     val gradient: Boolean by lazy { LookGradient.active(on, LookGradient.fromSystem()) }
 
@@ -299,6 +302,35 @@ object LookAndroid {
                                     previouslyFocusedRect: android.graphics.Rect?) = Unit
     }
 
+    /** B451 (queue DT): the list's "  >" drawn as nothing on a page the even tiles leave as it was; every letter kept. */
+    private class ArrowUnseen(private val caps: Boolean) : android.text.method.TransformationMethod {
+        override fun getTransformation(source: CharSequence?, view: View?): CharSequence? {
+            if (source == null || view !is TextView) return source
+            val raw = source.toString()
+            val sb = SpannableStringBuilder(if (caps) raw.uppercase(view.resources.configuration.locales[0]) else raw)
+            if (sb.endsWith(TilesEven.ARROW_SUFFIX)) {
+                typeface(view.context, Weight.SEMIBOLD)?.let { sb.setSpan(FaceSpan(it), 0, sb.length - TilesEven.ARROW_SUFFIX.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
+                sb.setSpan(Unseen(), sb.length - TilesEven.ARROW_SUFFIX.length, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            return sb
+        }
+
+        override fun onFocusChanged(view: View?, sourceText: CharSequence?, focused: Boolean, direction: Int,
+                                    previouslyFocusedRect: android.graphics.Rect?) = Unit
+    }
+
+    /**
+     * B451 (queue DT): on Live's channel result lists (which queue DS's even tiles leave as they were) a list's tile
+     * draws its name without the "  >"; its height, centring, lines and everything else as before. Only with
+     * [tilesPlain]; the text is untouched.
+     */
+    fun tilePlainLeftAsWas(button: Button, nodeType: String, leftAsWas: Boolean) {
+        if (!tilesPlain || !leftAsWas || !TilesEven.opensList(nodeType, button.text.toString())) return
+        val caps = nodeType == "category"   // the tile builder's capitals: a list's name only
+        button.isAllCaps = false
+        button.transformationMethod = ArrowUnseen(caps)
+    }
+
     /**
      * B449: a tile drawn even (called only with [tilesEven]): its words from the same left inset and centred top to
      * bottom, the name on two lines at most, the arrow at the right edge for a list, its row aligned at the top and its
@@ -314,7 +346,7 @@ object LookAndroid {
         button.ellipsize = android.text.TextUtils.TruncateAt.END
         button.breakStrategy = android.text.Layout.BREAK_STRATEGY_SIMPLE
         button.hyphenationFrequency = android.text.Layout.HYPHENATION_FREQUENCY_NONE
-        if (TilesEven.opensList(nodeType, button.text.toString())) {
+        if (TilesPlain.arrowDrawn(tilesPlain, TilesEven.opensList(nodeType, button.text.toString()))) {   // B451 (queue DT)
             val arrow = androidx.core.content.ContextCompat.getDrawable(button.context, R.drawable.look_tile_arrow)
             button.setCompoundDrawablesWithIntrinsicBounds(null, null, arrow, null)
             button.compoundDrawablePadding = dp(button.context, 12)

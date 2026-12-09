@@ -40,6 +40,7 @@ object BuildIdentity {
         "debug.privyhub.link_notice",
         "debug.privyhub.row_name",   // B448 (queue DR): the row of another device's game or movie and its menu's title name the thing itself (0 = queue DQ's words)
         "debug.privyhub.tiles_even",   // B449 (queue DS): with the look, every tile of a screen one height, its row's top shared, words from one left inset, a list's arrow at the right edge (0 = queue DR's tiles)
+        "debug.privyhub.tiles_plain",   // B451 (queue DT): with the even tiles, no arrow and no "  >" on any tile, the arrow's width back to the name (0 = queue DS's arrow)
         "debug.privyhub.look_gradient",   // B450 (queue DS): with the look, the raised surfaces lit from the top left, the background's faint lift in its corner (0 = flat, as queue DR)
         "debug.privyhub.look",   // B439-B447 (queue DQ): the look -- dark always, the palette, Inter, the wordmark, the TV's highlight, the rows, boxes, lists and between-screens restyled (0 = drawn as before; the icon and banner are the build's)
         "debug.privyhub.link_report",

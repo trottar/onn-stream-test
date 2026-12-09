@@ -110,7 +110,8 @@ class B449B450TilesGradientTest {
         assertFalse(te.contains("setPadding"))
         assertTrue(main.contains("button.setPadding(\n            dp(18),"))
         // the arrow: drawn at the right edge, only for a tile that opens a list
-        assertTrue(te.contains("if (TilesEven.opensList(nodeType, button.text.toString()))"))
+        // queue DT (B451) wraps the test: with tiles_plain 0 it is this one (TilesPlain.arrowDrawn(false, x) == x)
+        assertTrue(te.contains("if (TilesPlain.arrowDrawn(tilesPlain, TilesEven.opensList(nodeType, button.text.toString())))"))
         assertTrue(te.contains("setCompoundDrawablesWithIntrinsicBounds(null, null, arrow, null)"))
         assertTrue(TilesEven.opensList("category", "GAMES" + TilesEven.ARROW_SUFFIX))
         assertFalse(TilesEven.opensList("game", "Game Session"))

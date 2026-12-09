@@ -17816,6 +17816,7 @@ private fun requestGameStateAction(
      */
     private fun lookTileEven(button: Button, node: SourceNode, guideListPage: Boolean, lp: GridLayout.LayoutParams) {
         val la = com.safeiot.privyhub.streaming.LookAndroid
+        la.tilePlainLeftAsWas(button, node.nodeType, guideListPage)   // B451 (queue DT): no "  >" there either (tiles_plain on)
         if (!la.tilesEven || guideListPage) return
         val second = if (button.text.contains('\n')) 1 else 0
         val art = if (node.nodeType == "game" && node.artworkPath != null) dp(72 + 12) else 0   // scaleGameArtwork's widest + its padding
