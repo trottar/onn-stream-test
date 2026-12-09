@@ -2109,6 +2109,8 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
+        lookTilesEvenRows(tvGuideListPage)   // B449 (queue DS): every tile of the screen at one height (look and tiles_even on)
+
 
         sourceGrid.post {
 
@@ -2694,6 +2696,9 @@ class MainActivity : AppCompatActivity() {
 
         button.layoutParams =
             layoutParams
+
+        // B449 (queue DS): the tiles line up (returns at once unless the look and tiles_even are on)
+        lookTileEven(button, node, isTvGuideListPage, layoutParams)
 
 
         button.setOnClickListener {
@@ -15796,6 +15801,9 @@ private fun requestGameStateAction(
         isFullscreen =
             fullscreen
 
+        // B450 (queue DS): the background's lift not behind the movie's full screen (look_gradient on; else nothing)
+        com.safeiot.privyhub.streaming.LookAndroid.liftFor(findViewById<ViewGroup>(android.R.id.content).getChildAt(0), fullscreen)
+
 
         if (fullscreen) {
 
@@ -17801,14 +17809,41 @@ private fun requestGameStateAction(
     /** B443: the TV's 5 % margins apply (the look on and the TV class). */
     private fun lookTvMargins(): Boolean = com.safeiot.privyhub.streaming.LookAndroid.on && lookIsTv()
 
+    /**
+     * B449 (queue DS): a tile drawn even, only with the look and tiles_even on. The guide's own list page (one column of
+     * channel rows of up to four lines, under their group names) is left as it was: one tile a row, nothing to line up,
+     * and two lines would cut its programme lines.
+     */
+    private fun lookTileEven(button: Button, node: SourceNode, guideListPage: Boolean, lp: GridLayout.LayoutParams) {
+        val la = com.safeiot.privyhub.streaming.LookAndroid
+        if (!la.tilesEven || guideListPage) return
+        val second = if (button.text.contains('\n')) 1 else 0
+        val art = if (node.nodeType == "game" && node.artworkPath != null) dp(72 + 12) else 0   // scaleGameArtwork's widest + its padding
+        la.tileEven(button, node.nodeType, second, art, lp)
+    }
+
+    /** B449 (queue DS): every tile of the screen at the screen's tallest need (look and tiles_even on; not the guide's list). */
+    private fun lookTilesEvenRows(guideListPage: Boolean) {
+        if (!com.safeiot.privyhub.streaming.LookAndroid.tilesEven || guideListPage) return
+        val tiles = (0 until sourceGrid.childCount).map { sourceGrid.getChildAt(it) }
+        val h = com.safeiot.privyhub.streaming.TilesEven.screenHeightPx(tiles.map { it.layoutParams.height })
+        for (t in tiles) {
+            val lp = t.layoutParams
+            if (lp.height != h) {
+                lp.height = h
+                t.layoutParams = lp
+            }
+        }
+    }
+
     private fun lookInstall() {
         val la = com.safeiot.privyhub.streaming.LookAndroid
         val lk = com.safeiot.privyhub.streaming.Look
         if (!la.on) return
         val root = findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
         // B440: dark always, the palette's background; the top row's buttons outlines with their words
-        root.setBackgroundColor(lk.BACKGROUND)
-        topControlBar.setBackgroundColor(lk.BACKGROUND)
+        la.liftOn(root)   // B450 (queue DS): with look_gradient, the background's faint lift in the top-left corner
+        if (la.gradient) topControlBar.background = null else topControlBar.setBackgroundColor(lk.BACKGROUND)
         for (b in listOf(backButton, refreshButton, settingsButton, stopButton, restartButton)) {
             b.backgroundTintList = null   // the layout's buttons are Material's: no colorPrimary tint over the outline
             b.setBackgroundResource(la.buttonBackground())
@@ -17817,7 +17852,9 @@ private fun requestGameStateAction(
         statusText.setTextColor(lk.TEXT_SECONDARY)
         breadcrumbText.setTextColor(lk.TEXT_MAIN)
         // B444: the NOW PLAYING card -- the raised surface, its picture's frame with rounded corners
-        nowPlayingBar.setBackgroundResource(R.drawable.look_card_background)
+        nowPlayingBar.setBackgroundResource(la.cardBackground())
+        la.frameOn(previewPlayerHost)   // B450 (queue DS): the picture frame where no picture is drawn
+        la.frameOn(gameSessionPreview)
         (nowPlayingBar.layoutParams as? ViewGroup.MarginLayoutParams)?.let {
             it.setMargins(dp(12), dp(4), dp(12), dp(6))
             nowPlayingBar.layoutParams = it
@@ -17962,6 +17999,8 @@ private fun requestGameStateAction(
         if (dialog is AlertDialog) dialog.setView(box) else dialog.setContentView(box)
         dialog.setOnShowListener {
             la.styleTree(box)
+            la.sheetOn((dialog as? com.google.android.material.bottomsheet.BottomSheetDialog)
+                ?.findViewById(com.google.android.material.R.id.design_bottom_sheet))   // B450 (queue DS)
             // the TV: the box's first button in focus as the list's first was (OK then OK still switches)
             if (tv) buttons.getOrNull(com.safeiot.privyhub.streaming.RowMenu.firstFocus(items))?.requestFocus()
         }

@@ -34,13 +34,45 @@ object LookAndroid {
     // ---- B440: dark always ---------------------------------------------------------------------------------------
     /** Before the activity's super.onCreate: the look's one dark theme (the look off: the manifest's, as before). */
     fun applyTheme(activity: Activity) {
-        if (on) activity.setTheme(R.style.Theme_PrivyHub_Look)
+        if (on) activity.setTheme(if (gradient) R.style.Theme_PrivyHub_Look_Gradient else R.style.Theme_PrivyHub_Look)
     }
+
+    /** B449 (queue DS): the tiles line up (only with the look on; `debug.privyhub.tiles_even` 0 = queue DR's tiles). */
+    val tilesEven: Boolean by lazy { TilesEven.active(on, TilesEven.fromSystem()) }
+
+    /** B450 (queue DS): the raised surfaces' gradient (only with the look on; `debug.privyhub.look_gradient` 0 = flat). */
+    val gradient: Boolean by lazy { LookGradient.active(on, LookGradient.fromSystem()) }
 
     fun buttonBackground(): Int = if (on) R.drawable.look_button_background else R.drawable.mode_button_background
     fun buttonText(): Int = if (on) R.color.look_button_text else R.color.mode_button_text
-    fun tileBackground(): Int = if (on) R.drawable.look_tile_background else R.drawable.mode_button_background
-    fun rowBackground(): Int = if (on) R.drawable.look_row_background else R.drawable.mode_button_background
+    fun tileBackground(): Int = if (on) (if (gradient) R.drawable.look_tile_background_g else R.drawable.look_tile_background) else R.drawable.mode_button_background
+    fun rowBackground(): Int = if (on) (if (gradient) R.drawable.look_row_background_g else R.drawable.look_row_background) else R.drawable.mode_button_background
+    /** B444's NOW PLAYING card (called only with the look on); B450: its gradient. */
+    fun cardBackground(): Int = if (gradient) R.drawable.look_card_background_g else R.drawable.look_card_background
+
+    // ---- B450 (queue DS): the background's lift, the picture frame and the sheet (nothing with the item 0) -----------
+    /** The menu's root: the background with its one faint lift in the top-left corner (the item 0: the flat colour). */
+    fun liftOn(root: View) {
+        if (gradient) root.setBackgroundResource(R.drawable.look_screen_lift) else root.setBackgroundColor(Look.BACKGROUND)
+    }
+
+    /** The movie's full screen: the lift goes, the flat background stays (it comes back on leaving the full screen). */
+    fun liftFor(root: View, fullscreen: Boolean) {
+        if (!gradient) return
+        if (fullscreen) root.setBackgroundColor(Look.BACKGROUND) else root.setBackgroundResource(R.drawable.look_screen_lift)
+    }
+
+    /** The NOW PLAYING card's picture frame where no picture is drawn (the item 0: as before, not called). */
+    fun frameOn(frame: View) {
+        if (gradient) frame.setBackgroundResource(R.drawable.look_frame_background_g)
+    }
+
+    /** The handhelds' sheet: its surface (not its buttons) in the gradient, the sheet's own top corners kept. */
+    fun sheetOn(sheet: View?) {
+        if (!gradient || sheet == null) return
+        sheet.backgroundTintList = null
+        sheet.setBackgroundResource(R.drawable.look_sheet_background_g)
+    }
 
     // ---- B441: the app's own typeface ----------------------------------------------------------------------------
     enum class Weight { REGULAR, SEMIBOLD, BOLD }
@@ -213,6 +245,87 @@ object LookAndroid {
         typeface(ctx, Weight.SEMIBOLD)?.let { sb.setSpan(FaceSpan(it), 0, if (nl < 0) s.length else nl, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
         if (nl >= 0) sb.setSpan(ForegroundColorSpan(Look.TEXT_SECONDARY), nl + 1, s.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         return sb
+    }
+
+    // ---- B449 (queue DS): the tiles line up -----------------------------------------------------------------------
+    /** The words "  >" of a list's tile drawn as nothing (they stay in the text; the arrow is drawn at the right edge). */
+    private class Unseen : ReplacementSpan() {
+        override fun getSize(paint: Paint, text: CharSequence, start: Int, end: Int, fm: Paint.FontMetricsInt?): Int = 0
+        override fun draw(c: Canvas, text: CharSequence, start: Int, end: Int, x: Float, top: Int, y: Int, bottom: Int,
+                          paint: Paint) = Unit
+    }
+
+    /**
+     * What a tile shows (the text itself is never changed): the name semibold and cut at two lines, the list's "  >"
+     * drawn as nothing, the second line in the secondary colour; a list's name in capitals as before (the build's
+     * capitals dropped spans on Android 7-8, so the capitals are made here). [reserveLeftPx]: the art's room, kept
+     * before the art has arrived. A name that had to be cut: the tile's description is the words it had, so a screen
+     * reader hears them whole as before.
+     */
+    private class TileShown(private val nodeType: String, private val caps: Boolean, private val reserveLeftPx: Int) :
+        android.text.method.TransformationMethod {
+        override fun getTransformation(source: CharSequence?, view: View?): CharSequence? {
+            if (source == null || view !is TextView) return source
+            val locale = view.resources.configuration.locales[0]
+            val raw = source.toString()
+            val heard = if (caps) raw.uppercase(locale) else raw
+            val p = TilesEven.parts(nodeType, heard)
+            val semi = typeface(view.context, Weight.SEMIBOLD)
+            val paint = TextPaint(view.paint).apply { semi?.let { typeface = it } }
+            val lpW = view.layoutParams?.width ?: 0
+            val box = (if (lpW > 0) lpW else view.width) - view.paddingLeft - view.paddingRight -
+                maxOf(reserveLeftPx, view.compoundPaddingLeft - view.paddingLeft) - (view.compoundPaddingRight - view.paddingRight)
+            val name = if (box <= 0) p.name else TilesEven.cut(p.name, TilesEven.NAME_LINES) { s ->
+                android.text.StaticLayout.Builder.obtain(s, 0, s.length, paint, box).setIncludePad(true).build().lineCount
+            }
+            view.contentDescription = if (name != p.name) heard else null
+            val sb = SpannableStringBuilder(name)
+            semi?.let { sb.setSpan(FaceSpan(it), 0, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
+            if (p.arrow) {
+                val at = sb.length
+                sb.append(TilesEven.ARROW_SUFFIX)
+                sb.setSpan(Unseen(), at, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            if (p.second != null) {
+                sb.append('\n')
+                val at = sb.length
+                sb.append(p.second)
+                sb.setSpan(ForegroundColorSpan(Look.TEXT_SECONDARY), at, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            return sb
+        }
+
+        override fun onFocusChanged(view: View?, sourceText: CharSequence?, focused: Boolean, direction: Int,
+                                    previouslyFocusedRect: android.graphics.Rect?) = Unit
+    }
+
+    /**
+     * B449: a tile drawn even (called only with [tilesEven]): its words from the same left inset and centred top to
+     * bottom, the name on two lines at most, the arrow at the right edge for a list, its row aligned at the top and its
+     * height the two lines' need (the screen's tallest is set on every tile by the caller). The text, the listener,
+     * the focusability and the order are untouched.
+     */
+    fun tileEven(button: Button, nodeType: String, secondLines: Int, artReservePx: Int, lp: android.widget.GridLayout.LayoutParams) {
+        if (!tilesEven) return
+        val caps = nodeType == "category"   // the tile builder's capitals: a list's name only
+        button.isAllCaps = false
+        button.gravity = android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL
+        button.maxLines = TilesEven.NAME_LINES + secondLines
+        button.ellipsize = android.text.TextUtils.TruncateAt.END
+        button.breakStrategy = android.text.Layout.BREAK_STRATEGY_SIMPLE
+        button.hyphenationFrequency = android.text.Layout.HYPHENATION_FREQUENCY_NONE
+        if (TilesEven.opensList(nodeType, button.text.toString())) {
+            val arrow = androidx.core.content.ContextCompat.getDrawable(button.context, R.drawable.look_tile_arrow)
+            button.setCompoundDrawablesWithIntrinsicBounds(null, null, arrow, null)
+            button.compoundDrawablePadding = dp(button.context, 12)
+        }
+        val paint = TextPaint(button.paint).apply { typeface(button.context, Weight.SEMIBOLD)?.let { typeface = it } }
+        val fm = paint.fontMetricsInt
+        val text = TilesEven.textHeightPx(TilesEven.NAME_LINES + secondLines, fm.top, fm.ascent, fm.descent, fm.bottom)
+        lp.height = TilesEven.tileHeightPx(lp.height, text, button.paddingTop + button.paddingBottom)
+        lp.rowSpec = android.widget.GridLayout.spec(android.widget.GridLayout.UNDEFINED, android.widget.GridLayout.TOP)
+        button.layoutParams = lp
+        button.transformationMethod = TileShown(nodeType, caps, artReservePx)
     }
 
     /** B446: a between-screen's view: the small icon mark, still, above its own words, in Inter (the look off: nothing). */

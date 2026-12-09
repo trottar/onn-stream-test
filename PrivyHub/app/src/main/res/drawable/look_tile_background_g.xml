@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- B450 (queue DS, under debug.privyhub.look_gradient, with the look on): a tile or card: the gradient at rest, the lighter gradient focused or pressed (with the cyan outline and the growth as before); selected stays the flat cyan fill.
+     Lit from the top left (angle 315: the top-left corner to the bottom-right corner), three stops, dithered. The
+     item 0: look_tile_background, flat, as before. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_pressed="true">
+        <shape android:dither="true"><corners android:radius="12dp" /><gradient android:type="linear" android:angle="315" android:startColor="@color/look_grad_focus_start" android:centerColor="@color/look_grad_focus_center" android:endColor="@color/look_grad_focus_end" />
+            <stroke android:width="4dp" android:color="@color/look_accent" /></shape>
+    </item>
+    <item android:state_focused="true" android:state_selected="true">
+        <shape android:dither="true"><corners android:radius="12dp" /><solid android:color="@color/look_accent" />
+            <stroke android:width="3dp" android:color="@color/look_text_main" /></shape>
+    </item>
+    <item android:state_focused="true">
+        <shape android:dither="true"><corners android:radius="12dp" /><gradient android:type="linear" android:angle="315" android:startColor="@color/look_grad_focus_start" android:centerColor="@color/look_grad_focus_center" android:endColor="@color/look_grad_focus_end" />
+            <stroke android:width="3dp" android:color="@color/look_accent" /></shape>
+    </item>
+    <item android:state_selected="true">
+        <shape android:dither="true"><corners android:radius="12dp" /><solid android:color="@color/look_accent" />
+            <stroke android:width="2dp" android:color="@color/look_accent" /></shape>
+    </item>
+    <item>
+        <shape android:dither="true"><corners android:radius="12dp" /><gradient android:type="linear" android:angle="315" android:startColor="@color/look_grad_start" android:centerColor="@color/look_grad_center" android:endColor="@color/look_grad_end" />
+            <stroke android:width="1dp" android:color="@color/look_surface_1" /></shape>
+    </item>
+</selector>

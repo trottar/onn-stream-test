@@ -214,11 +214,12 @@ class B439B447LookTest {
     }
 
     @Test fun b440_off_the_theme_and_drawables_as_before() {
-        assertTrue(la.contains("if (on) activity.setTheme(R.style.Theme_PrivyHub_Look)"))
+        // queue DS (B450) picks the gradient's theme or this one, both only with the look on
+        assertTrue(la.contains("if (on) activity.setTheme(if (gradient) R.style.Theme_PrivyHub_Look_Gradient else R.style.Theme_PrivyHub_Look)"))
         assertTrue(la.contains("if (on) R.drawable.look_button_background else R.drawable.mode_button_background"))
         assertTrue(la.contains("if (on) R.color.look_button_text else R.color.mode_button_text"))
-        assertTrue(la.contains("if (on) R.drawable.look_tile_background else R.drawable.mode_button_background"))
-        assertTrue(la.contains("if (on) R.drawable.look_row_background else R.drawable.mode_button_background"))
+        assertTrue(la.contains("if (on) (if (gradient) R.drawable.look_tile_background_g else R.drawable.look_tile_background) else R.drawable.mode_button_background"))
+        assertTrue(la.contains("if (on) (if (gradient) R.drawable.look_row_background_g else R.drawable.look_row_background) else R.drawable.mode_button_background"))
         // the old theme, colours, drawables and layout: untouched files
         for (f in listOf("values/themes.xml", "values-night/themes.xml", "values/colors.xml", "drawable/mode_button_background.xml",
                 "color/mode_button_text.xml", "layout/activity_main.xml"))
@@ -313,7 +314,9 @@ class B439B447LookTest {
         assertTrue(tile.contains("com.safeiot.privyhub.streaming.LookAndroid.tileBackground()"))
         // which tiles exist and their order: the page's code unchanged
         val was = old("src/main/java/MainActivity.kt")
-        assertEquals(body(was, "renderCurrentPage"), body(main, "renderCurrentPage"))
+        // queue DS (B449) adds one call after the loop, which returns at once unless the look and tiles_even are on
+        assertEquals(body(was, "renderCurrentPage"), body(main, "renderCurrentPage").replace(
+            "\n        lookTilesEvenRows(tvGuideListPage)   // B449 (queue DS): every tile of the screen at one height (look and tiles_even on)\n", ""))
         assertEquals(1, Regex("tileText\\(").findAll(main).count())
     }
 

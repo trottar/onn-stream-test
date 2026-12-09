@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- B450 (queue DS, under debug.privyhub.look_gradient, with the look on): the menu's background, #0B0B0F, with one
+     faint lift in the screen's top-left corner: #16161D at the corner, gone to the background by about 60 % of the way
+     across. A radial gradient's fraction is of the shorter side: upright, the width: 60 %. Drawn once, behind everything on the menu's
+     screens (the root's background); not on the movie's full screen, not on the game's screens (their own activity).
+     The item 0: the flat #0B0B0F, as before. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:dither="true">
+    <gradient android:type="radial" android:centerX="0" android:centerY="0" android:gradientRadius="60%"
+        android:startColor="@color/look_lift" android:endColor="@color/look_background" />
+</shape>

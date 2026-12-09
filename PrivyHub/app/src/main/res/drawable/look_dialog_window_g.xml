@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- B450 (queue DS, under debug.privyhub.look_gradient, with the look on): a box's window (the theme Theme.PrivyHub.Look.Gradient names it).
+     Lit from the top left (angle 315: the top-left corner to the bottom-right corner), three stops, dithered. The
+     item 0: look_dialog_window, flat, as before. -->
+<inset xmlns:android="http://schemas.android.com/apk/res/android" android:inset="24dp">
+    <shape android:dither="true">
+        <corners android:radius="16dp" />
+        <gradient android:type="linear" android:angle="315" android:startColor="@color/look_grad_start" android:centerColor="@color/look_grad_center" android:endColor="@color/look_grad_end" />
+    </shape>
+</inset>
