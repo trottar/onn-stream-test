@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- B440: an ordinary button's words in the look. Selected (a cyan fill): the near-black, never white. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_enabled="false" android:color="@color/look_text_disabled" />
+    <item android:state_selected="true" android:color="@color/look_on_accent" />
+    <item android:color="@color/look_text_main" />
+</selector>

@@ -91,6 +91,7 @@ class DiagnosticsActivity : AppCompatActivity() {
     override fun onCreate(
         savedInstanceState: Bundle?
     ) {
+        com.safeiot.privyhub.streaming.LookAndroid.applyTheme(this)   // B440 (queue DQ): dark always (0: as before)
         super.onCreate(
             savedInstanceState
         )
@@ -98,6 +99,8 @@ class DiagnosticsActivity : AppCompatActivity() {
         setContentView(
             buildContent()
         )
+        // B441 (queue DQ): every text in Inter (0: nothing)
+        com.safeiot.privyhub.streaming.LookAndroid.keepStyled(window.decorView)
 
         refreshButton.setOnClickListener {
             refreshHealth(

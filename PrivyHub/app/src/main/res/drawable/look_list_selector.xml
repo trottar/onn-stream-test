@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- B443 (queue DQ): a list item in a box: pressed at once, focused = a cyan outline 3 dp on a lighter surface -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_pressed="true">
+        <shape><corners android:radius="10dp" /><solid android:color="@color/look_surface_2" />
+            <stroke android:width="4dp" android:color="@color/look_accent" /></shape>
+    </item>
+    <item android:state_focused="true">
+        <shape><corners android:radius="10dp" /><solid android:color="@color/look_surface_2" />
+            <stroke android:width="3dp" android:color="@color/look_accent" /></shape>
+    </item>
+    <item android:state_selected="true">
+        <shape><corners android:radius="10dp" /><solid android:color="@color/look_surface_2" />
+            <stroke android:width="3dp" android:color="@color/look_accent" /></shape>
+    </item>
+    <item android:drawable="@android:color/transparent" />
+</selector>

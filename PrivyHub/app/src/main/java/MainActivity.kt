@@ -423,6 +423,8 @@ class MainActivity : AppCompatActivity() {
 
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // B440 (queue DQ): the look's one dark theme before any view exists (debug.privyhub.look=0: the manifest's)
+        com.safeiot.privyhub.streaming.LookAndroid.applyTheme(this)
         super.onCreate(savedInstanceState)
 
         setContentView(
@@ -821,6 +823,8 @@ class MainActivity : AppCompatActivity() {
 
 
         hideNowPlaying()
+
+        lookInstall()   // B439-B446 (queue DQ): the look drawn on the menu's own views (0: nothing done)
 
 
         val companionHost =
@@ -2600,14 +2604,19 @@ class MainActivity : AppCompatActivity() {
         button.setTextColor(
             ContextCompat.getColorStateList(
                 this,
-                R.color.mode_button_text
+                com.safeiot.privyhub.streaming.LookAndroid.buttonText()
             )
         )
 
 
         button.setBackgroundResource(
-            R.drawable.mode_button_background
+            com.safeiot.privyhub.streaming.LookAndroid.tileBackground()
         )
+
+        // B445 (queue DQ): a card's name semibold, any line under it in the secondary colour (0: as before)
+        if (com.safeiot.privyhub.streaming.LookAndroid.on) {
+            button.text = com.safeiot.privyhub.streaming.LookAndroid.tileText(this, button.text)
+        }
 
 
         button.isSelected =
@@ -2638,6 +2647,11 @@ class MainActivity : AppCompatActivity() {
                         1, resources.configuration.screenWidthDp
                     )
                 ) - root.paddingLeft - root.paddingRight).coerceAtLeast(dp(120))
+        } else if (lookTvMargins()) {
+            // B443 (queue DQ): today's columns fitted inside the TV's 5 % margins (3 x 300 dp reached the edge)
+            layoutParams.width =
+                dp(com.safeiot.privyhub.streaming.Look.tvTileWidthDp(resources.configuration.screenWidthDp,
+                    sourceGrid.columnCount, 0, 6))
         } else {
             layoutParams.width =
                 dp(300)
@@ -13004,6 +13018,7 @@ class MainActivity : AppCompatActivity() {
                 )
             }
             .show()
+            .also { lookMainButton(it.getButton(android.content.DialogInterface.BUTTON_POSITIVE)) }   // B440: Start Fresh
     }
 
 
@@ -13335,12 +13350,12 @@ class MainActivity : AppCompatActivity() {
         button.setTextColor(
             ContextCompat.getColorStateList(
                 this,
-                R.color.mode_button_text
+                com.safeiot.privyhub.streaming.LookAndroid.buttonText()
             )
         )
 
         button.setBackgroundResource(
-            R.drawable.mode_button_background
+            com.safeiot.privyhub.streaming.LookAndroid.buttonBackground()
         )
 
         button.isFocusable =
@@ -17624,7 +17639,11 @@ private fun requestGameStateAction(
             isSingleLine = false          // the name never cut: the row wraps
             setPadding((pl.ROW_PAD_H_DP * d).toInt(), (pl.ROW_PAD_V_DP * d).toInt(),
                 (pl.ROW_PAD_H_DP * d).toInt(), (pl.ROW_PAD_V_DP * d).toInt())
-            setBackgroundResource(R.drawable.mode_button_background)   // the menu's own look
+            setBackgroundResource(com.safeiot.privyhub.streaming.LookAndroid.rowBackground())   // the menu's own look (B444: the look's row)
+            if (com.safeiot.privyhub.streaming.LookAndroid.on) {
+                setTag(R.id.look_row, true)
+                setTextColor(com.safeiot.privyhub.streaming.Look.TEXT_MAIN)
+            }
             setOnClickListener { v ->
                 com.safeiot.privyhub.streaming.RowsHold.pressTarget(v.tag as String, playingLinesDrawn)
                     ?.let { playingLinesPress(it) }
@@ -17636,6 +17655,12 @@ private fun requestGameStateAction(
     /** B430: a row's words and whether it takes a press, set in place. */
     private fun playingLinesRowWords(row: TextView, line: com.safeiot.privyhub.streaming.PlayingLines.Line) {
         row.text = line.text
+        // B444 (queue DQ): the row says what it is -- GAME or MOVIE before its words, the name semibold, the action's
+        // words in cyan (under the name only if one line cannot hold it); the words themselves as before (0: as before)
+        if (com.safeiot.privyhub.streaming.LookAndroid.on) {
+            row.text = com.safeiot.privyhub.streaming.LookAndroid.rowText(row, line.kind, line.text, line.name,
+                lookRowWidthPx())
+        }
         // B429: every row opens its menu (offered); else the Switch here rows only, as before
         val pressable = com.safeiot.privyhub.streaming.RowMenu.rowPressable(movieMoveOffered, line)
         row.isFocusable = pressable
@@ -17645,7 +17670,11 @@ private fun requestGameStateAction(
     private fun playingLinesRowParams(): android.widget.LinearLayout.LayoutParams {
         val gap = (com.safeiot.privyhub.streaming.PlayingLines.ROW_GAP_DP * resources.displayMetrics.density).toInt()
         return android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(gap * 4, gap, gap * 4, gap) }
+            ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            // B443 (queue DQ): on the TV with the look, the rows inside the 5 % margins (0: as before)
+            val side = if (lookTvMargins()) dp(com.safeiot.privyhub.streaming.Look.TV_ROW_SIDE_DP) else gap * 4
+            setMargins(side, gap, side, gap)
+        }
     }
 
     /** B430: the plan applied in place. The focus is moved before a focused row is taken away (never to a tile). */
@@ -17698,9 +17727,186 @@ private fun requestGameStateAction(
         }
     }
 
+    // ---- Queue DQ (B439-B446, under debug.privyhub.look, on unless 0): the look on the menu's own views -------------
+    // Only drawing: no listener of a control, no words, no order and no request is changed here; with the look 0 none
+    // of these is called (lookInstall returns at once, the others are only reached behind LookAndroid.on).
+
+    private fun lookIsTv(): Boolean = castDeviceClass == com.safeiot.privyhub.streaming.BuildIdentity.TV
+
+    /** B443: the TV's 5 % margins apply (the look on and the TV class). */
+    private fun lookTvMargins(): Boolean = com.safeiot.privyhub.streaming.LookAndroid.on && lookIsTv()
+
+    private fun lookInstall() {
+        val la = com.safeiot.privyhub.streaming.LookAndroid
+        val lk = com.safeiot.privyhub.streaming.Look
+        if (!la.on) return
+        val root = findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
+        // B440: dark always, the palette's background; the top row's buttons outlines with their words
+        root.setBackgroundColor(lk.BACKGROUND)
+        topControlBar.setBackgroundColor(lk.BACKGROUND)
+        for (b in listOf(backButton, refreshButton, settingsButton, stopButton, restartButton)) {
+            b.backgroundTintList = null   // the layout's buttons are Material's: no colorPrimary tint over the outline
+            b.setBackgroundResource(la.buttonBackground())
+            b.setTextColor(ContextCompat.getColorStateList(this, la.buttonText()))
+        }
+        statusText.setTextColor(lk.TEXT_SECONDARY)
+        breadcrumbText.setTextColor(lk.TEXT_MAIN)
+        // B444: the NOW PLAYING card -- the raised surface, its picture's frame with rounded corners
+        nowPlayingBar.setBackgroundResource(R.drawable.look_card_background)
+        (nowPlayingBar.layoutParams as? ViewGroup.MarginLayoutParams)?.let {
+            it.setMargins(dp(12), dp(4), dp(12), dp(6))
+            nowPlayingBar.layoutParams = it
+        }
+        ((nowPlayingBar.getChildAt(0) as? ViewGroup)?.getChildAt(0) as? TextView)?.setTextColor(lk.TEXT_SECONDARY)
+        nowPlayingTitle.setTextColor(lk.TEXT_MAIN)
+        nowPlayingProgress.setTextColor(lk.TEXT_SECONDARY)
+        previewPlayerHost.outlineProvider = object : android.view.ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: android.graphics.Outline) {
+                outline.setRoundRect(0, 0, view.width, view.height, dp(10).toFloat())
+            }
+        }
+        previewPlayerHost.clipToOutline = true
+        // B443: the TV's 5 % margins (48 dp at the sides, 27 dp top and bottom) and room for the growth
+        if (lookTvMargins()) {
+            val side = dp(lk.TV_SIDE_DP)
+            val tb = dp(lk.TV_TOP_BOTTOM_DP + 2)
+            val bar = dp(lk.TV_SIDE_DP + lk.TV_GROW_ROOM_DP)   // the end buttons' growth stays inside the margin
+            topControlBar.setPadding(bar, tb, bar, topControlBar.paddingBottom)
+            statusText.setPadding(side + dp(4), statusText.paddingTop, side, statusText.paddingBottom)
+            (nowPlayingBar.layoutParams as? ViewGroup.MarginLayoutParams)?.let {
+                it.marginStart = side
+                it.marginEnd = side
+                nowPlayingBar.layoutParams = it
+            }
+            sourceScroll.setPadding(side, sourceScroll.paddingTop, side, tb)
+        }
+        // B442: the wordmark where the plain title was
+        lookWordmarkShow()
+        breadcrumbText.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: android.text.Editable?) = lookWordmarkShow()
+        })
+        // B441/B443: every text in Inter, every focusable button with the TV's growth, at every layout
+        la.keepStyled(root)
+    }
+
+    /**
+     * B442: the top screen's plain "PrivyHub" drawn as the wordmark (the words stay the view's text, drawn clear, so a
+     * screen reader still reads them and the handhelds' compact top row hides it as before); a deeper screen keeps its
+     * place name, on the handhelds with the small icon mark before it.
+     */
+    private fun lookWordmarkShow() {
+        val lk = com.safeiot.privyhub.streaming.Look
+        if (lk.wordmarkFor(breadcrumbText.text)) {
+            val h = dp(if (lookIsTv()) 34 else 28)
+            val d = ContextCompat.getDrawable(this, R.drawable.privyhub_wordmark)?.mutate()
+            d?.setBounds(0, 0, (h * 1414.84f / 512f).toInt(), h)
+            breadcrumbText.setCompoundDrawablesRelative(d, null, null, null)
+            breadcrumbText.setTextColor(android.graphics.Color.TRANSPARENT)
+            breadcrumbText.contentDescription = lk.PLAIN_TITLE
+        } else {
+            val d = if (lookIsTv()) null else ContextCompat.getDrawable(this, R.drawable.privyhub_icon)?.mutate()?.also {
+                val h = dp(20)
+                it.setBounds(0, 0, h * it.intrinsicWidth / it.intrinsicHeight.coerceAtLeast(1), h)
+            }
+            breadcrumbText.setCompoundDrawablesRelative(d, null, null, null)
+            breadcrumbText.compoundDrawablePadding = dp(8)
+            breadcrumbText.setTextColor(lk.TEXT_MAIN)
+            breadcrumbText.contentDescription = null
+        }
+    }
+
+    /** B444: a row's room for its words on one line (the screen less the row's margins and padding). */
+    private fun lookRowWidthPx(): Float {
+        val pl = com.safeiot.privyhub.streaming.PlayingLines
+        val lp = playingLinesRowParams()
+        val root = findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
+        return (resources.displayMetrics.widthPixels - lp.leftMargin - lp.rightMargin - root.paddingLeft -
+            root.paddingRight - 2 * pl.ROW_PAD_H_DP * resources.displayMetrics.density).coerceAtLeast(1f)
+    }
+
+    /** B440: the one main action of a box drawn as the cyan fill with near-black words (0: not called). */
+    private fun lookMainButton(b: Button?) {
+        if (b == null || !com.safeiot.privyhub.streaming.LookAndroid.on) return
+        b.setBackgroundResource(R.drawable.look_main_background)
+        b.backgroundTintList = null
+        b.setTextColor(ContextCompat.getColorStateList(this, R.color.look_main_text))
+    }
+
+    /**
+     * B444: the row's menu in the look -- on the TV a centred box, on the handhelds a sheet rising from the bottom
+     * edge. The same buttons in the same order with the same actions (each press: the box closes, then
+     * [rowMenuDo] with that item, as the list's press did); Switch here the cyan fill and first in focus on the TV;
+     * Cancel as plain words last (closes, as the box's Cancel did). The title is the one line as today.
+     */
+    private fun lookRowMenuShow(line: com.safeiot.privyhub.streaming.PlayingLines.Line,
+                                items: List<com.safeiot.privyhub.streaming.RowMenu.Item>) {
+        val lk = com.safeiot.privyhub.streaming.Look
+        val la = com.safeiot.privyhub.streaming.LookAndroid
+        val tv = lookIsTv()
+        val dialog: android.app.Dialog = if (tv) AlertDialog.Builder(this).create()
+            else com.google.android.material.bottomsheet.BottomSheetDialog(this)
+        val main = lk.mainIndex(com.safeiot.privyhub.streaming.Look.Box.ROW_MENU, items.map { it.label })
+        val box = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(dp(20), dp(20), dp(20), dp(16))
+        }
+        box.addView(TextView(this).apply {
+            text = com.safeiot.privyhub.streaming.RowMenu.title(line)
+            textSize = 18f
+            setTextColor(lk.TEXT_MAIN)
+            setPadding(dp(4), 0, dp(4), dp(12))
+        })
+        val buttons = ArrayList<Button>()
+        for ((i, item) in items.withIndex()) {
+            val b = Button(this).apply {
+                text = item.label
+                isAllCaps = true
+                textSize = 15f
+                isFocusable = true
+                setBackgroundResource(la.buttonBackground())
+                setTextColor(ContextCompat.getColorStateList(this@MainActivity, la.buttonText()))
+                setOnClickListener {
+                    dialog.dismiss()
+                    rowMenuDo(line, item)
+                }
+            }
+            if (i == main) lookMainButton(b)
+            buttons.add(b)
+            box.addView(b, android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)).apply {
+                setMargins(0, dp(5), 0, dp(5))
+            })
+        }
+        val cancel = Button(this).apply {
+            text = com.safeiot.privyhub.streaming.RowMenu.Item.CANCEL.label
+            isAllCaps = true
+            textSize = 15f
+            isFocusable = true
+            setBackgroundResource(R.drawable.look_tile_background)
+            background?.alpha = 0
+            setTextColor(lk.TEXT_SECONDARY)
+            setOnFocusChangeListener { v, has -> v.background?.alpha = if (has) 255 else 0 }
+            setOnClickListener { dialog.dismiss() }
+        }
+        box.addView(cancel, android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)).apply {
+            setMargins(0, dp(6), 0, 0)
+        })
+        if (dialog is AlertDialog) dialog.setView(box) else dialog.setContentView(box)
+        dialog.setOnShowListener {
+            la.styleTree(box)
+            // the TV: the box's first button in focus as the list's first was (OK then OK still switches)
+            if (tv) buttons.getOrNull(com.safeiot.privyhub.streaming.RowMenu.firstFocus(items))?.requestFocus()
+        }
+        dialog.setOnDismissListener { if (rowMenuBox === dialog) { rowMenuBox = null; rowMenuLine = null } }
+        rowMenuBox = dialog
+        rowMenuLine = line
+        dialog.show()
+    }
+
     // ---- B429 (queue DM): the card only where it plays, and the row's menu --------------------------------------------
 
-    private var rowMenuBox: AlertDialog? = null
+    private var rowMenuBox: android.app.Dialog? = null   // B444: the look's box may be the handhelds' sheet
     private var rowMenuLine: com.safeiot.privyhub.streaming.PlayingLines.Line? = null
     private var rowMenuFocusToRow = false
     private var rowMenuHidCard = false   // the card taken away here (only then put back by a redraw)
@@ -17724,6 +17930,7 @@ private fun requestGameStateAction(
     private fun rowMenuShow(line: com.safeiot.privyhub.streaming.PlayingLines.Line) {
         rowMenuClose()
         val items = com.safeiot.privyhub.streaming.RowMenu.items(line.kind, line.switchHere).filter { it != com.safeiot.privyhub.streaming.RowMenu.Item.CANCEL }
+        if (com.safeiot.privyhub.streaming.LookAndroid.on) { lookRowMenuShow(line, items); return }   // B444 (queue DQ)
         val dialog = AlertDialog.Builder(this)
             .setTitle(com.safeiot.privyhub.streaming.RowMenu.title(line))
             .setItems(items.map { it.label }.toTypedArray()) { _, which -> rowMenuDo(line, items[which]) }

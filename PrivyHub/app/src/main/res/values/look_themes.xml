@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- B440/B441 (queue DQ, under debug.privyhub.look, on unless 0): one dark theme always, whatever the device's light or
+     dark setting, no dynamic or wallpaper colour; the palette of APP_LOOK_RULES section 2; the bundled Inter on every
+     text. Set by LookAndroid.applyTheme before an activity's views exist; with the look 0 the activity keeps
+     Theme.PrivyHub (themes.xml, unchanged). -->
+<resources>
+    <style name="Theme.PrivyHub.Look" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">@color/look_accent</item>
+        <item name="colorOnPrimary">@color/look_on_accent</item>
+        <item name="colorPrimaryContainer">@color/look_surface_2</item>
+        <item name="colorOnPrimaryContainer">@color/look_text_main</item>
+        <item name="colorSecondary">@color/look_accent</item>
+        <item name="colorOnSecondary">@color/look_on_accent</item>
+        <item name="colorSecondaryContainer">@color/look_surface_2</item>
+        <item name="colorOnSecondaryContainer">@color/look_text_main</item>
+        <item name="colorTertiary">@color/look_accent</item>
+        <item name="colorOnTertiary">@color/look_on_accent</item>
+        <item name="colorSurface">@color/look_surface_1</item>
+        <item name="colorOnSurface">@color/look_text_main</item>
+        <item name="colorSurfaceVariant">@color/look_surface_2</item>
+        <item name="colorOnSurfaceVariant">@color/look_text_secondary</item>
+        <item name="colorOutline">@color/look_outline</item>
+        <item name="colorError">@color/look_warning</item>
+        <item name="android:colorBackground">@color/look_background</item>
+        <item name="colorOnBackground">@color/look_text_main</item>
+        <item name="android:windowBackground">@color/look_background</item>
+        <item name="android:textColorPrimary">@color/look_text_main</item>
+        <item name="android:textColorSecondary">@color/look_text_secondary</item>
+        <item name="android:textColorHint">@color/look_text_secondary</item>
+        <item name="android:statusBarColor">@color/look_background</item>
+        <item name="android:navigationBarColor">@color/look_background</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:fontFamily">@font/inter</item>
+        <item name="fontFamily">@font/inter</item>
+        <item name="alertDialogTheme">@style/ThemeOverlay.PrivyHub.Look.Dialog</item>
+        <item name="materialAlertDialogTheme">@style/ThemeOverlay.PrivyHub.Look.Dialog</item>
+        <item name="bottomSheetDialogTheme">@style/ThemeOverlay.PrivyHub.Look.Sheet</item>
+    </style>
+
+    <!-- B444: the boxes: a dark raised surface, the look's buttons; their words and order are the code's, untouched -->
+    <style name="ThemeOverlay.PrivyHub.Look.Dialog" parent="ThemeOverlay.Material3.Dialog.Alert">
+        <item name="colorPrimary">@color/look_accent</item>
+        <item name="colorOnPrimary">@color/look_on_accent</item>
+        <item name="colorSurface">@color/look_surface_1</item>
+        <item name="colorOnSurface">@color/look_text_main</item>
+        <item name="android:colorBackground">@color/look_surface_1</item>
+        <item name="android:windowBackground">@drawable/look_dialog_window</item>
+        <item name="android:textColorPrimary">@color/look_text_main</item>
+        <item name="android:textColorSecondary">@color/look_text_secondary</item>
+        <item name="android:textColorAlertDialogListItem">@color/look_text_main</item>
+        <item name="android:fontFamily">@font/inter</item>
+        <item name="fontFamily">@font/inter</item>
+        <item name="buttonBarPositiveButtonStyle">@style/Widget.PrivyHub.Look.DialogButton</item>
+        <item name="buttonBarNegativeButtonStyle">@style/Widget.PrivyHub.Look.DialogButton</item>
+        <item name="buttonBarNeutralButtonStyle">@style/Widget.PrivyHub.Look.DialogButton</item>
+        <item name="android:listViewStyle">@style/Widget.PrivyHub.Look.List</item>
+    </style>
+
+    <!-- B443: a box's list (the slot lists, the menus): the TV's highlight is the cyan outline on a lighter surface -->
+    <style name="Widget.PrivyHub.Look.List" parent="android:Widget.ListView">
+        <item name="android:listSelector">@drawable/look_list_selector</item>
+        <item name="android:drawSelectorOnTop">false</item>
+    </style>
+
+    <style name="Widget.PrivyHub.Look.DialogButton" parent="Widget.Material3.Button.TextButton.Dialog">
+        <item name="android:textColor">@color/look_button_text</item>
+        <item name="backgroundTint">@null</item>
+        <item name="android:background">@drawable/look_button_background</item>
+        <item name="android:fontFamily">@font/inter_semibold</item>
+        <item name="fontFamily">@font/inter_semibold</item>
+        <item name="android:layout_marginStart">6dp</item>
+        <item name="android:paddingStart">16dp</item>
+        <item name="android:paddingEnd">16dp</item>
+    </style>
+
+    <!-- B444: the row's menu on the handhelds: a sheet rising from the bottom edge -->
+    <style name="ThemeOverlay.PrivyHub.Look.Sheet" parent="ThemeOverlay.Material3.BottomSheetDialog">
+        <item name="colorSurface">@color/look_surface_1</item>
+        <item name="colorOnSurface">@color/look_text_main</item>
+        <item name="android:fontFamily">@font/inter</item>
+        <item name="fontFamily">@font/inter</item>
+        <item name="android:navigationBarColor">@color/look_surface_1</item>
+    </style>
+</resources>

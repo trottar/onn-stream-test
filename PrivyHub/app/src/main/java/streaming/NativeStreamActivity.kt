@@ -519,6 +519,9 @@ open class NativeStreamActivity :
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
         )
+        // B446 (queue DQ): the between-screen's words in Inter with the small icon mark above them, on the same view
+        // (it goes when the overlay goes, at the same points; no call, wait or word changed; 0: as before)
+        LookAndroid.stageMark(stabilizationOverlay)
 
         // B14: the link notice's line, bottom-left over the picture (null = today: no view)
         if (linkNotice != null) {
